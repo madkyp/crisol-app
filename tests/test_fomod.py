@@ -1,9 +1,18 @@
 """FOMOD: lectura, pasos condicionados, opciones por defecto, validación y construcción."""
-import tempfile
-import unittest
-from pathlib import Path
+import os as _os
+import tempfile as _tempfile
 
-from crisol import fomod
+# Antes de importar crisol: sus rutas se fijan al importarlo y nunca deben ser las reales (vale también
+# si se lanza sin «-t .», cuando tests/__init__.py no se carga).
+_ISO = _tempfile.TemporaryDirectory(prefix="crisol-tests-")
+for _v in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+    _os.environ[_v] = _os.path.join(_ISO.name, _v.lower())
+
+import tempfile  # noqa: E402
+import unittest  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from crisol import fomod  # noqa: E402
 
 XML = """<?xml version="1.0" encoding="UTF-16"?>
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"

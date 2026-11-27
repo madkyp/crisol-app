@@ -1,11 +1,20 @@
 """Pruebas sin red: enlaces nxm, emparejado de juegos y detección del tipo de juego."""
-import tempfile
-import unittest
-from pathlib import Path
+import os as _os
+import tempfile as _tempfile
 
-from crisol.layouts import KCD2Layout, LooseLayout, UnrealLayout, detect
-from crisol.providers.base import ProviderError
-from crisol.providers.nexus import Nexus, parse_nxm
+# Antes de importar crisol: sus rutas se fijan al importarlo y nunca deben ser las reales (vale también
+# si se lanza sin «-t .», cuando tests/__init__.py no se carga).
+_ISO = _tempfile.TemporaryDirectory(prefix="crisol-tests-")
+for _v in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+    _os.environ[_v] = _os.path.join(_ISO.name, _v.lower())
+
+import tempfile  # noqa: E402
+import unittest  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from crisol.layouts import KCD2Layout, LooseLayout, UnrealLayout, detect  # noqa: E402
+from crisol.providers.base import ProviderError  # noqa: E402
+from crisol.providers.nexus import Nexus, parse_nxm  # noqa: E402
 
 GAMES = [
     {"id": 1, "name": "Lords of the Fallen", "domain_name": "lordsofthefallen"},

@@ -1,8 +1,17 @@
 """Aviso de versión nueva: compara versiones y respeta la caché diaria (sin red)."""
-import os
-import tempfile
-import time
-import unittest
+import os as _os
+import tempfile as _tempfile
+
+# Antes de importar crisol: sus rutas se fijan al importarlo y nunca deben ser las reales (vale también
+# si se lanza sin «-t .», cuando tests/__init__.py no se carga).
+_ISO = _tempfile.TemporaryDirectory(prefix="crisol-tests-")
+for _v in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+    _os.environ[_v] = _os.path.join(_ISO.name, _v.lower())
+
+import os  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+import unittest  # noqa: E402
 
 os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp()
 

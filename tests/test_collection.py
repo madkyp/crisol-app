@@ -1,13 +1,22 @@
 """Colecciones completas: manifiesto, orden con reglas y archivos incluidos."""
-import json
-import shutil
-import subprocess
-import tempfile
-import unittest
-from pathlib import Path
+import os as _os
+import tempfile as _tempfile
 
-from crisol import collection
-from crisol.providers.base import ProviderError
+# Antes de importar crisol: sus rutas se fijan al importarlo y nunca deben ser las reales (vale también
+# si se lanza sin «-t .», cuando tests/__init__.py no se carga).
+_ISO = _tempfile.TemporaryDirectory(prefix="crisol-tests-")
+for _v in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+    _os.environ[_v] = _os.path.join(_ISO.name, _v.lower())
+
+import json  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import unittest  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from crisol import collection  # noqa: E402
+from crisol.providers.base import ProviderError  # noqa: E402
 
 DATA = {
     "info": {"name": "Prueba"},
