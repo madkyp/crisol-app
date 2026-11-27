@@ -1,7 +1,7 @@
 # Maintainer: madky
 pkgname=crisol
 pkgver=0.3.0
-pkgrel=22
+pkgrel=23
 pkgdesc="Mod manager for Steam and Umbral games on Arch/Hyprland, with Nexus Mods (GTK4/libadwaita)"
 arch=('any')
 url='https://github.com/madkyp/crisol-app'

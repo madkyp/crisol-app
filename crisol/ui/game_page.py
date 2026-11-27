@@ -10,7 +10,7 @@ from pathlib import Path
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from .. import manager, paths
+from .. import games, manager, paths
 from ..deploy import Conflict, Plan
 from ..games import Game
 from ..layouts import LAYOUTS
@@ -47,16 +47,23 @@ class GamePage(Adw.NavigationPage):
         lists.append(_('Exportar lista de mods…'), "game.export-list")
         lists.append(_('Importar lista de mods…'), "game.import-list")
         menu.append_section(None, lists)
+        cover = Gio.Menu()
+        cover.append(_('Cambiar portada…'), "game.cover-set")
+        cover.append(_('Quitar portada personalizada'), "game.cover-clear")
+        menu.append_section(None, cover)
         hb.pack_end(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, tooltip_text=_('Más opciones')))
         tv.add_top_bar(hb)
         group = Gio.SimpleActionGroup()
         for name, cb in (("settings", self.show_settings), ("open-dir", lambda: _open(game.install_dir)),
                          ("open-downloads", lambda: _open(Path.home() / ".local/share/crisol/downloads")),
                          ("export-list", lambda: modlist_dialog.export_dialog(self)),
-                         ("import-list", lambda: modlist_dialog.import_dialog(self))):
+                         ("import-list", lambda: modlist_dialog.import_dialog(self)),
+                         ("cover-set", self.pick_cover), ("cover-clear", self.clear_cover)):
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda *_a, cb=cb: cb())
             group.add_action(a)
+        self._cover_clear_action = group.lookup_action("cover-clear")
+        self._cover_clear_action.set_enabled(games.has_own_cover(game.key))
         self.insert_action_group("game", group)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_start=28, margin_end=28,
@@ -115,16 +122,15 @@ class GamePage(Adw.NavigationPage):
                                                       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
             hero.add_css_class(cls)
         row = Gtk.Box(spacing=26, hexpand=True)
-        icon_tex = local_texture(g.cover, 150, 225, smart=True) or local_texture(g.icon, 150, 225, smart=True)
         icon_box = Gtk.Box(width_request=150, height_request=225, css_classes=["hero-cover"],
                            overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.START, halign=Gtk.Align.START,
-                           hexpand=False)
-        if icon_tex:
-            icon_box.append(Gtk.Picture(paintable=icon_tex, content_fit=Gtk.ContentFit.COVER))
-        else:
-            ph = placeholder(size=72)
-            ph.set_hexpand(True)
-            icon_box.append(ph)
+                           hexpand=False, tooltip_text=_('Pulsa para cambiar la portada'))
+        icon_box.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+        click = Gtk.GestureClick()
+        click.connect("released", lambda *_u: self.pick_cover())
+        icon_box.add_controller(click)
+        self.cover_box = icon_box
+        self._fill_cover()
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True, valign=Gtk.Align.FILL)
         title = Gtk.Label(label=g.name, xalign=0, wrap=True, css_classes=["hero-title"])
         info.append(title)
@@ -161,6 +167,60 @@ class GamePage(Adw.NavigationPage):
         hero.append(row)
         self._update_hero()
         return hero
+
+    def _fill_cover(self) -> None:
+        g, box = self.game, self.cover_box
+        while (c := box.get_first_child()) is not None:
+            box.remove(c)
+        tex = local_texture(g.cover, 150, 225, smart=True) or local_texture(g.icon, 150, 225, smart=True)
+        if tex:
+            box.append(Gtk.Picture(paintable=tex, content_fit=Gtk.ContentFit.COVER))
+        else:
+            ph = placeholder(size=72)
+            ph.set_hexpand(True)
+            box.append(ph)
+
+    def _cover_changed(self) -> None:
+        self._cover_clear_action.set_enabled(games.has_own_cover(self.game.key))
+        self._fill_cover()
+        self.win.refresh_library()
+
+    def pick_cover(self) -> None:
+        f = Gtk.FileFilter(name=_('Imágenes (PNG, JPEG, WebP)'))
+        for mt in ("image/png", "image/jpeg", "image/webp"):
+            f.add_mime_type(mt)
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(f)
+        dlg = Gtk.FileDialog(title=_('Portada para {0}').format(self.game.name), filters=filters)
+        pics = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+        dlg.set_initial_folder(Gio.File.new_for_path(pics if pics and Path(pics).is_dir() else str(Path.home())))
+
+        def picked(d, res):
+            try:
+                path = Path(d.open_finish(res).get_path())
+            except (GLib.Error, TypeError):
+                return
+            try:
+                self.game.cover = games.set_custom_cover(self.game.key, path)
+            except ValueError:
+                self.win.toast(_('Eso no es una imagen PNG, JPEG o WebP'))
+                return
+            except OSError as e:
+                self.win.error(_('No se pudo poner la portada'), e)
+                return
+            self._cover_changed()
+            self.win.toast(_('Portada cambiada'))
+        dlg.open(self.win, None, picked)
+
+    def clear_cover(self) -> None:
+        try:
+            games.clear_custom_cover(self.game.key)
+        except OSError as e:
+            self.win.error(_('No se pudo quitar la portada'), e)
+            return
+        games.reset_cover(self.game)
+        self._cover_changed()
+        self.win.toast(_('Vuelve a verse la portada del juego'))
 
     def _update_hero(self) -> None:
         st = self.ctx.state

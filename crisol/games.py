@@ -181,8 +181,103 @@ def fetch_missing_covers(games: list[Game]) -> None:
             g.cover = f
 
 
+# Portadas elegidas a mano: {clave del juego: archivo}. Las de Crisol mandan; si no hay, se usa la que se
+# eligió en Gaming Deck (mismas claves steam:<id> / umbral:<id>), que solo se lee.
+CUSTOM_COVERS_DIR = paths.DATA_DIR / "covers"
+GAMING_DECK_COVERS_DIR = paths.DATA_HOME / "gaming-deck" / "gaming" / "covers"
+_IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"))
+
+
+def _cover_index(d: Path) -> dict:
+    idx = jsonio.load(d / "index.json", {})
+    return idx if isinstance(idx, dict) else {}
+
+
+def custom_cover(key: str) -> Path | None:
+    """La portada elegida a mano para el juego (Crisol primero, luego Gaming Deck), si existe."""
+    for d in (CUSTOM_COVERS_DIR, GAMING_DECK_COVERS_DIR):
+        name = _cover_index(d).get(key)
+        if isinstance(name, str) and name and "/" not in name and (d / name).is_file():
+            return d / name
+    return None
+
+
+def has_own_cover(key: str) -> bool:
+    """Si Crisol tiene una portada propia para el juego (la que «Quitar portada» puede borrar)."""
+    name = _cover_index(CUSTOM_COVERS_DIR).get(key)
+    return isinstance(name, str) and bool(name) and (CUSTOM_COVERS_DIR / name).is_file()
+
+
+def image_suffix(src: Path) -> str | None:
+    """Extensión según el contenido (PNG, JPEG o WebP), o None si no es una imagen de esas."""
+    try:
+        with open(src, "rb") as f:
+            head = f.read(12)
+    except OSError:
+        return None
+    for magic, ext in _IMAGE_MAGIC:
+        if head.startswith(magic):
+            return ext
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def set_custom_cover(key: str, src: Path) -> Path:
+    """Copia src como portada del juego. Nombre nuevo cada vez: la interfaz guarda las imágenes por ruta."""
+    import hashlib
+    import shutil
+    import time
+    ext = image_suffix(src)
+    if not ext:
+        raise ValueError("not a PNG, JPEG or WebP image")
+    CUSTOM_COVERS_DIR.mkdir(parents=True, exist_ok=True)
+    idx = _cover_index(CUSTOM_COVERS_DIR)
+    old = idx.get(key)
+    name = f"{hashlib.sha1(key.encode()).hexdigest()[:12]}-{time.time_ns()}{ext}"
+    dest = CUSTOM_COVERS_DIR / name
+    shutil.copyfile(src, dest)
+    idx[key] = name
+    jsonio.save(CUSTOM_COVERS_DIR / "index.json", idx)
+    if isinstance(old, str) and old and "/" not in old and old != name:
+        (CUSTOM_COVERS_DIR / old).unlink(missing_ok=True)
+    return dest
+
+
+def clear_custom_cover(key: str) -> None:
+    idx = _cover_index(CUSTOM_COVERS_DIR)
+    old = idx.pop(key, None)
+    jsonio.save(CUSTOM_COVERS_DIR / "index.json", idx)
+    if isinstance(old, str) and old and "/" not in old:
+        (CUSTOM_COVERS_DIR / old).unlink(missing_ok=True)
+
+
+def reset_cover(g: Game) -> None:
+    """Vuelve a la portada que toca sin la propia de Crisol: la de Gaming Deck o la del juego (Steam/Umbral)."""
+    g.cover = custom_cover(g.key)
+    if g.cover:
+        return
+    if g.source == "steam":
+        root = steam_root()
+        g.cover = _steam_art(root, g.source_id)["cover"] if root else None
+        cached = paths.CACHE_DIR / "covers" / f"{g.source_id}.jpg"
+        if not g.cover and cached.is_file():
+            g.cover = cached
+    else:
+        fresh = next((x for x in scan_umbral() if x.key == g.key), None)
+        g.cover = fresh.cover if fresh else None
+
+
+def apply_custom_covers(games: list[Game]) -> None:
+    for g in games:
+        c = custom_cover(g.key)
+        if c:
+            g.cover = c
+
+
 def scan_all() -> list[Game]:
     out = scan_steam() + scan_umbral()
+    apply_custom_covers(out)
     out.sort(key=lambda g: g.name.lower())
     log.info("juegos detectados: %d", len(out))
     return out
