@@ -46,6 +46,11 @@ def cli(argv: list[str]) -> int | None:
                     help=_("activar un mod en el perfil activo (MOD: uid de --export o nombre exacto); no aplica"))
     ap.add_argument("--disable", nargs=2, metavar=("JUEGO", "MOD"),
                     help=_("desactivar un mod en el perfil activo (MOD: uid de --export o nombre exacto); no aplica"))
+    ap.add_argument("--backup-saves", metavar="JUEGO",
+                    help=_("copia de las partidas si el juego tiene mods aplicados (como mucho una cada 10 minutos), "
+                           "en JSON; para lanzadores"))
+    ap.add_argument("--mark-checked", metavar="JUEGO",
+                    help=_("los mods ya se han revisado tras la última actualización del juego: quita el aviso"))
     ap.add_argument("--profile", metavar="NOMBRE", help=_("con --apply: cambiar antes a ese perfil"))
     ap.add_argument("--check-updates", metavar="JUEGO", nargs="?", const="all",
                     help=_("buscar actualizaciones de mods en Nexus (de un juego o de todos), en JSON"))
@@ -69,6 +74,9 @@ def cli(argv: list[str]) -> int | None:
         game = next((g for g in _games.scan_all() if g.key == args.launch_command), None)
         cmd = manager.launch_command(manager.context(game)) if game else None
         if not cmd:
+            # Sin ME3 el juego arranca normal, pero si lleva mods colocados en sus archivos se juega con ellos.
+            if game and mods_in_play(manager.context(game)):
+                manager.backup_saves(manager.context(game), _("antes de jugar con mods"))
             return 1
         manager.backup_saves(manager.context(game), _("antes de jugar con mods"))
         print(json.dumps(cmd, ensure_ascii=False))
@@ -88,7 +96,8 @@ def cli(argv: list[str]) -> int | None:
             return 1
         return 0
     toggle = args.enable or args.disable
-    if args.list or args.restore or args.play or args.export or args.apply or args.check_updates or toggle:
+    if (args.list or args.restore or args.play or args.export or args.apply or args.check_updates or toggle
+            or args.backup_saves or args.mark_checked):
         from . import manager
         from .controller import Controller
         ctl = Controller()
@@ -98,7 +107,8 @@ def cli(argv: list[str]) -> int | None:
             return 0
         if args.check_updates:
             return check_updates_cli(ctl, games, args.check_updates, args.notify)
-        key = args.restore or args.play or args.export or args.apply or (toggle[0] if toggle else None)
+        key = (args.restore or args.play or args.export or args.apply or args.backup_saves or args.mark_checked
+               or (toggle[0] if toggle else None))
         game = next((g for g in games if g.key == key), None)
         if not game:
             print(_("No existe el juego {0}").format(key), file=sys.stderr)
@@ -106,6 +116,12 @@ def cli(argv: list[str]) -> int | None:
         ctx = manager.context(game)
         if toggle:
             return toggle_cli(ctx, toggle[1], bool(args.enable))
+        if args.backup_saves:
+            return backup_saves_cli(ctx)
+        if args.mark_checked:
+            ctx.mark_build()
+            print(json.dumps({"ok": True, "game_updated": ctx.game_updated()}))
+            return 0
         if args.apply:
             return apply_cli(ctx, args.profile)
         if args.export:
@@ -133,8 +149,40 @@ def game_status(ctl, g) -> dict:
             "profile": st.active, "applied": ctx.is_applied(), "pending_changes": st.dirty_deploy and bool(st.mods),
             "updates": sum(1 for m in st.mods.values() if m.update_available),
             "game_updated": ctx.game_updated(), "profiles": list(st.profiles),
-            "updates_checked": int(st.updates_checked),
+            "updates_checked": int(st.updates_checked), "saves": saves_status(g),
             "loader": {"name": ld.name, "level": ld.level, "installed": ld.installed} if ld else None}
+
+
+def mods_in_play(ctx) -> bool:
+    """¿Se juega con mods al arrancar el juego? (hay mods activos y están aplicados)"""
+    return bool(ctx.state.mods and ctx.state.profile.enabled and ctx.is_applied())
+
+
+def saves_status(g) -> dict:
+    """Copias de partidas de un juego: cuántas y la última (epoch, 0 si ninguna)."""
+    from . import saves
+    try:
+        b = saves.backups(g)
+    except OSError:
+        b = []
+    return {"copies": len(b), "last": int(b[0]["time"]) if b else 0}
+
+
+def backup_saves_cli(ctx) -> int:
+    """--backup-saves: {"ok", "made", "id"?, "why"?, "copies", "last"}. Nunca falla por no haber partidas."""
+    from . import manager
+    if not mods_in_play(ctx):
+        made, why = None, "no-mods"
+    else:
+        made = manager.backup_saves(ctx, _("antes de jugar con mods"))
+        why = None if made else "recent-or-none"
+    out = {"ok": True, "made": bool(made), **saves_status(ctx.game)}
+    if made:
+        out["id"] = made["id"]
+    if why:
+        out["why"] = why
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
 
 
 def apply_cli(ctx, profile: str | None) -> int:

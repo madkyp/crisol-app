@@ -363,6 +363,45 @@ class GameUpdateTest(Base):
         self.assertEqual(self.ctx.state.applied_build, "101")
 
 
+class LauncherSavesTest(Base):
+    """Copias de partidas para lanzadores (Gaming Deck): solo si se juega con mods."""
+    game_files = {"Game.exe": b"exe", "Game/Saved/SaveGames/1/slot.sav": b"v1"}
+
+    def run_cli(self, fn, *a):
+        import contextlib
+        import io
+        import json
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = fn(*a)
+        return rc, json.loads(out.getvalue())
+
+    def test_backup_only_with_mods_in_play(self):
+        from crisol import app
+        rc, r = self.run_cli(app.backup_saves_cli, self.ctx)
+        self.assertEqual((rc, r["made"], r["why"], r["copies"]), (0, False, "no-mods", 0))
+        self.add("A", {"a.dll": b"a"})
+        _rc, r = self.run_cli(app.backup_saves_cli, self.ctx)
+        self.assertEqual(r["why"], "no-mods")                 # instalado pero sin aplicar
+        manager.apply(self.ctx)                               # aplicar ya hace una copia
+        from crisol import saves
+        self.assertEqual(len(saves.backups(self.game)), 1)
+        shutil.rmtree(saves._dir(self.game))                  # como si fuera de hace rato
+        _rc, r = self.run_cli(app.backup_saves_cli, self.ctx)
+        self.assertTrue(r["made"])
+        self.assertEqual(r["copies"], 1)
+        self.assertGreater(r["last"], 0)
+        _rc, r = self.run_cli(app.backup_saves_cli, self.ctx)
+        self.assertEqual((r["made"], r["why"], r["copies"]), (False, "recent-or-none", 1))  # una cada 10 min
+        self.assertEqual(app.saves_status(self.game)["copies"], 1)
+
+    def test_game_status_has_saves(self):
+        from crisol import app
+        ctl = type("C", (), {"domain": lambda s, g: ""})()
+        st = app.game_status(ctl, self.game)
+        self.assertEqual(st["saves"], {"copies": 0, "last": 0})
+
+
 class LoaderInstallTest(Base):
     game_files = {"Proj/Content/Paks/a.pak": b"p", "Proj/Binaries/Win64/Proj-Win64-Shipping.exe": b"e"}
 

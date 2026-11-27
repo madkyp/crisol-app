@@ -131,7 +131,9 @@ Dependencies: `python python-gobject python-requests gtk4 libadwaita libsecret l
 | `crisol --check-updates [<key>] [--notify]` | Look for mod updates on Nexus (one game or all), as JSON; `--notify` sends a desktop notification |
 | `crisol --export <key>` | A game's mod list as JSON (the same file *Export mod list* saves) |
 | `crisol --backup <file> [--with-saves]` / `--restore-backup <file>` | Back up / restore Crisol's data |
-| `crisol --launch-command <key>` | For launchers: the ME3 command as JSON if the game has an applied ME3 profile (exit 1 to start it normally) |
+| `crisol --launch-command <key>` | For launchers: the ME3 command as JSON if the game has an applied ME3 profile (exit 1 to start it normally); either way, a game with mods applied gets its saves backed up first |
+| `crisol --backup-saves <key>` | For launchers: back up the game's saves if it has mods applied (at most once every 10 minutes), as JSON |
+| `crisol --mark-checked <key>` | The mods were checked after the game's last update: clears the *game updated* warning |
 | `crisol --debug` | Detailed log in the terminal (always written to `~/.local/state/crisol/logs/crisol.log`) |
 
 ## 📁 Files
@@ -169,7 +171,7 @@ Crisol works with the author's other apps, and both use the same game keys (`ste
 - **[Gaming Deck](https://github.com/madkyp/gaming-deck)** (formerly the GAMING tab of Control Deck): each game's page shows a **MODS** card (mods on, profile, pending changes, updates, game updated, missing loader) with a profile picker and **APPLY**, **LOOK FOR UPDATES**, **PLAY WITH MODS** and **OPEN IN CRISOL**. For ME3 games, `gaming-deck run %command%` in Steam's launch options starts the game through ME3 with the game profile's environment (`crisol --launch-command`).
   - *Controller with ME3:* ME3 starts the game in its own container; if a pad does not respond, turn Steam Input **on** for the game and add `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x28DE/0x0000` to the game's ENV in Gaming Deck.
 
-Other apps can use the same: `crisol --list` prints, for each game, `key, name, source, id, dir, nexus, layout, mods, enabled, profile, profiles, applied, pending_changes, updates, updates_checked, game_updated, loader {name, level, installed}` (it doesn't wait for the network); `crisol --game <key>` opens a game; `crisol --play <key>` plays it with mods.
+Other apps can use the same: `crisol --list` prints, for each game, `key, name, source, id, dir, nexus, layout, mods, enabled, profile, profiles, applied, pending_changes, updates, updates_checked, game_updated, saves {copies, last}, loader {name, level, installed}` (it doesn't wait for the network); `crisol --game <key>` opens a game; `crisol --play <key>` plays it with mods.
 
 ## 🧪 Tests
 
