@@ -11,29 +11,83 @@
 ![Nexus Mods](https://img.shields.io/badge/source-Nexus%20Mods-e0703a)
 [![Works with Umbral](https://img.shields.io/badge/works%20with-Umbral-8fb0ff)](https://github.com/madkyp/umbral-project)
 
-**A mod manager for Steam and [Umbral](https://github.com/madkyp/umbral-project) games on Arch / CachyOS**, built with GTK4 / libadwaita, with **Nexus Mods** as the mod source.
+**Crisol manages mods for Steam and [Umbral](https://github.com/madkyp/umbral-project) games on Arch Linux and CachyOS.** Search Nexus Mods or import an archive, choose which mods load together, and preview the files that will change before you play.
 
-Crisol finds the games you have installed, searches Nexus Mods for each one, downloads and verifies the mods and manages their **load order** like Vortex or Mod Organizer: drag and drop, profiles, file conflicts and a one-click **restore the game without mods**. It knows how each engine loads mods: copying files into the game, writing a `mod_order.txt`, prefixing Unreal `.pak` files, or launching FromSoftware games through **Mod Engine 3** without touching the game at all. It also tells you **whether a game needs a mod loader** (ME3, BepInEx, MelonLoader, UE4SS) and where to get it.
+Built with GTK 4 and libadwaita. The interface supports English and Spanish, with light, dark and system themes.
 
-### 0.5.0 workspace
+> **Alpha software.** Keep a separate backup of important saves before testing a new mod setup. Read the [disclaimer](#-disclaimer) before playing online.
 
-Use the sidebar to switch between games, favorites, downloads and activity. Ctrl+K searches installed games and mods. In a game, use Ctrl+F to filter, Ctrl+I to import and Ctrl+Enter to preview and apply. Ctrl+A selects visible mods. Ctrl+Z and Ctrl+Y undo and redo profile edits in the current session. Switching profiles or applying changes resets that history. Recover removed mods from Versions.
+![Crisol 0.5.0 in compact view with four example mods, two file conflicts and one pending change](screenshots/workspace-0.5.png)
 
-Use the row menu to assign a category, add a divider or lock a load position. Grouping by category only changes the view. Disable grouping to reorder. Preferences offers light, dark and system themes and a folder for future downloads. Existing archives stay in place.
+*Version 0.5.0 with sample data. Northern Skies wins two file conflicts. Detailed Maps is disabled in the profile, and the change is waiting to be applied.*
 
-> The interface is in **English and Spanish** (*Preferences → Language*; by default, your system's).
+## Install on Arch Linux or CachyOS
 
-> *Crisol* is Spanish for *crucible*: the vessel where metals are melted and mixed — like mods into a game.
+**This README describes the 0.5.0 source tree.** Check the tag on the [latest GitHub release](https://github.com/madkyp/crisol-app/releases/latest) before downloading. If the release is older, build from source for the features shown here.
 
-> ⚠️ **Alpha version.** Crisol works end to end on the author's machine (CachyOS + Hyprland), tested with Elden Ring, Kingdom Come: Deliverance II, Lies of P and Tainted Grail, but it is young software: expect rough edges and please report what breaks.
+### Build the package from source
 
-> 🤖 **This project was built with the help of AI.** See the [disclaimer](#-disclaimer) below.
+Install Git and the Arch build tools if needed. Run `makepkg` as your regular user.
 
----
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://github.com/madkyp/crisol-app.git
+cd crisol-app
+makepkg -si
+pacman -Q crisol
+```
 
-## 📸 Screenshots
+### Install a published package
 
-Using **ELDEN RING** + **The Convergence** as the example (interface in Spanish; it's also available in English).
+Download the release asset ending in `.pkg.tar.zst`. From the download directory, substitute the exact filename in the command below.
+
+```sh
+sudo pacman -U ./crisol-VERSION-RELEASE-any.pkg.tar.zst
+```
+
+Both methods use pacman. Run `crisol` or open **Crisol** from your application menu. Install the optional `protontricks` package if you want to configure Steam prefixes from Crisol.
+
+## Install your first mod
+
+1. **Open a game.** Use **Show all** if it is missing. Check the Nexus domain and game type in **Game settings**.
+2. **Choose a source.** To import a local archive, open **Installed** and press **Ctrl+I**. For Nexus downloads, add your [personal API key](https://www.nexusmods.com/users/myaccount?tab=api%20access) in **Preferences → Nexus Mods** and register Crisol for `nxm://` links. Preferences shows where the key is stored.
+3. **Check the requirements.** Open **Technical details and launch options** for loader instructions. Under **Tools → Mods**, review dependencies before installing them.
+4. **Apply the profile.** Close the game, choose **View changes** to inspect the plan, then **Apply changes** and confirm. For Mod Engine 3, Crisol writes a launch profile. Use **Play with mods** to launch it.
+
+To play without the applied mods, choose **Return to original game** or **Disable ME3 mods**. Your installed mods remain available in Crisol.
+
+> **Elden Ring on Linux:** If ME3 cannot find Proton, choose an installed version in Steam → Properties → Compatibility.
+
+## Working with profiles
+
+The sidebar opens favorites, recent games, downloads, updates and activity. In the library, switch between three cover sizes or use the list view. Choose a folder for future downloads in Preferences. Existing archives stay where they are.
+
+In **Installed**, use Ctrl or Shift to select multiple mods. Right-click a mod to assign a category, add a divider or lock its position. Grouping by category changes the display only. Turn grouping off before dragging mods into a new load order.
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+K | Search the library by game or installed mod name |
+| Ctrl+F / Ctrl+I | Filter installed mods / import an archive |
+| Ctrl+A | Select visible mods in the installed list |
+| Ctrl+Z / Ctrl+Y | Undo / redo profile edits in this session |
+| Ctrl+Enter | Preview changes and confirm before applying |
+| Ctrl+D | Open downloads |
+| F5 / Esc | Refresh the current view / cancel selection or go back |
+
+### Which recovery option should I use?
+
+| Situation | What to do |
+|---|---|
+| I changed the order or toggled the wrong mod | Use **Undo** before applying or switching profiles. Either action resets the edit history. |
+| An update broke a mod, or I removed one | Open **Tools → Versions**, compare a saved version with your current setup, restore it and apply the changes. Mark known working snapshots **Stable**. |
+| I want the mods used with a save | Open **Tools → Saves** and compare the linked profile. If its snapshot still exists, you can restore the mods separately from the save. |
+| The game crashes | Use **Tools → Diagnostics** to inspect log matches or test groups of mods in a temporary profile. Use a test save. The isolation tool assumes a single reproducible fault. |
+| Crisol closed while changing game files | Close the game and reopen Crisol. Keep the hidden `.crisol-*` directories until recovery finishes. |
+
+**Proton settings:** Tools → Proton can inspect the prefix and launch options. Only install components required by a mod. Close processes using the prefix first. Crisol copies the entire prefix before making changes. Restoring a prefix also replaces the saves and settings inside it.
+
+<details>
+<summary>More screenshots from earlier versions (Spanish interface)</summary>
 
 | Library | Game page: mods and Mod Engine 3 |
 |---|---|
@@ -45,18 +99,20 @@ Using **ELDEN RING** + **The Convergence** as the example (interface in Spanish;
 | **Mod loader check** (Tainted Grail: BepInEx suggested from Nexus) | **FOMOD installer wizard** |
 | ![Mod loader check](screenshots/loader.png) | ![FOMOD wizard](screenshots/fomod.png) |
 
+</details>
+
 ---
 
 ## ✨ Features
 
 ### 📚 Library
 - Detects installed **Steam** games (every library in `libraryfolders.vdf`) and **Umbral** games (`~/.config/umbral/config.json`), with the covers Steam and Umbral already have on disk (when Steam has no portrait cover cached, the official one is fetched once from Steam's CDN; landscape images are shown whole over a blurred backdrop instead of being cropped).
-- Links each game to its Nexus Mods page automatically (and lets you fix it when the name differs, e.g. *Lords of the Fallen (2023)*). Games without mods on Nexus are hidden unless you ask to see them.
+- Links each game to its Nexus Mods page automatically (and lets you fix it when the name differs, e.g. *Lords of the Fallen (2023)*). Use **Show all** to include games without a Nexus match.
 
 ### 🔎 Search and download
 - Nexus Mods search per game: relevance, most downloaded, top endorsed, recently updated, newest — with images, author, version, downloads and the mod's requirements and files.
-- **Premium accounts** download directly. **Free accounts** start the download on the website (*Slow download*) and the browser hands the `nxm://` link to Crisol, which downloads it, **checks size and md5 against Nexus**, extracts it (zip, 7z, rar…) and installs it. Archives downloaded by hand can be imported too.
-- Downloads that get cut off **resume** where they stopped next time you press *Slow download*.
+- **Premium accounts** download directly. **Free accounts** start the download on the website (*Slow download*) and the browser hands the `nxm://` link to Crisol, which downloads it, checks available size and MD5 metadata, extracts it (zip, 7z, rar…) and installs it. Archives downloaded by hand can be imported too.
+- Open **Downloads** to pause, resume, prioritize or cancel transfers and inspect recent results. Interrupted transfers resume when the server supports range requests.
 - **FOMOD installers** (the options wizard many Nexus mods ship): steps, groups, required / recommended / unavailable options, conditional steps and files. Your choices are kept for reinstalls and updates, and *Change installer options…* runs it again.
 - **Collections**: each game's Nexus collections with their mods; install the ones you tick (Premium: one after another by itself; free: Crisol opens each mod's download page in turn and moves on as soon as its link arrives). With your API key Crisol reads the **full collection manifest**: the author's install order and rules, the **author's FOMOD choices** (no wizard), files **bundled** in the collection (e.g. preset `.ini` settings — on ME3 games they are placed next to the mod that reads them) and off-site mods with their link and instructions. A mod that fails is noted and the queue goes on.
 - **Endorse** mods on Nexus from the mod's ⋮ menu; endorsed mods show a ★.
@@ -71,18 +127,16 @@ Using **ELDEN RING** + **The Convergence** as the example (interface in Spanish;
 - Drag and drop, enable / disable without uninstalling, **profiles** per game.
 - **Conflicts**: which files two mods both ship and which one wins with the current order (also duplicates inside KCD2 `.pak` files). For loose files you can **pick the winner per file**, regardless of the order; the choice is kept per profile.
 - **Search, filter and notes** in the installed list: filter by enabled, disabled, with update, with conflicts, missing something or with a note; add a note to any mod.
-- Missing **requirements** are flagged.
+- The dependency tree flags missing requirements. **Resolve** proposes unambiguous Nexus downloads and lists requirements that need manual review. You can also mark incompatible pairs.
 - **Disk space** per mod and per game; delete the downloaded archives (one or all) or choose not to keep them at all.
 
 ### 🛡️ Reversible
 - **Preview** lists planned file changes and estimates free space before applying. The game menu includes **Diagnostics** and **History** (last 50 operations per game).
 - File deployments use a recovery journal. If Crisol exits mid-operation, reopen it with the game closed to recover the previous files. Keep the hidden `.crisol-*` folders until recovery completes.
 - New deployments record SHA-256 checksums for installed files and original backups. Legacy deployments use metadata until reapplied.
-- Mods are applied with **reflinks** (instant copies on btrfs / xfs that use no extra space; independent copies elsewhere).
-- Game files a mod replaces are moved to a backup first. **Restore game without mods** removes exactly what Crisol placed and brings the originals back — verified to leave the game folder byte-for-byte as it was (size, mtime and inode of every file).
-- Files changed by someone else meanwhile (e.g. Steam's *Verify integrity*) are left alone.
-- **Never while the game is running**: applying, restoring or reinstalling is blocked while the game is open (Steam's launch process, Proton `.exe` processes in the game folder, Umbral's `running.json`).
-- **Save backups**: before applying mods or playing with them, Crisol copies the game's saves (found in the Proton prefix and the game folder: `steam_autocloud.vdf`, `.sav`, `.sl2`, `Saved`/`SaveGames` folders…). The last 5 are kept and can be restored from *Game settings → Saves*.
+- Crisol uses reflinks on supported filesystems and independent copies elsewhere. It backs up original files before replacing them.
+- Restoration checks the expected backups and leaves externally changed files in place. If a backup is missing or damaged, review the reported path before trying again.
+- Crisol attempts to back up detected saves before applying mods or launching a modded game. It keeps the five most recent backups per game. Check **Game settings → Saves** to confirm your saves were found.
 
 ### 💾 Mod lists and backups
 - **Export / import a mod list** (game ⋯ menu): mods with their exact Nexus file, order, enabled state, FOMOD choices, ME3 variant, conflict winners and notes, in a small `.json`. Importing it on another PC downloads what is missing with the same installer options and creates a new profile with that order — your profiles are left alone.
@@ -101,31 +155,6 @@ Every game page says whether the game needs a mod loader — **required**, **dep
 The type is detected automatically and can be changed in *⋯ → Game settings* (installed mods are remapped without downloading them again). For ME3 games the same dialog has launch options (skip intro logos, boot cache) and, when a mod ships several ME3 profiles whose files are present (e.g. The Convergence normal / Seamless Co-op), which one to use.
 
 ---
-
-## 📦 Install
-
-Download the `.pkg.tar.zst` from the [latest release](https://github.com/madkyp/crisol-app/releases/latest) and install it:
-
-```sh
-sudo pacman -U crisol-*.pkg.tar.zst
-```
-
-After that, Crisol tells you when a new version is out and installs it for you (*Install* in the notice; it asks for your password). To build it yourself instead:
-
-```sh
-git clone https://github.com/madkyp/crisol-app && cd crisol-app
-makepkg -si
-```
-
-Dependencies: `python python-gobject python-requests gtk4 libadwaita libsecret libarchive xdg-utils` (pacman pulls them in).
-
-## 🚀 Getting started
-
-1. *Menu → Preferences → Nexus Mods*: paste your **personal API key** (nexusmods.com → Preferences → API). It is stored in the system keyring (Secret Service); if there is none, in `~/.config/crisol/nexus.key` readable only by you — the dialog says which.
-2. Same dialog: *nxm:// links → Use Crisol*, so the browser sends download links to Crisol. In Firefox, tick *always allow* the first time (or *Settings → Applications → nxm → Crisol*).
-3. Open a game, search a mod, press **Download**, then **Slow download** on the website. When it finishes, press **Apply mods** (or **Save ME3 profile** → **Play with mods** for FromSoftware games).
-
-> **Elden Ring on Linux:** ME3 uses the Proton that Steam has assigned to the game. If the game has none forced, set one in Steam → *Properties → Compatibility* (e.g. Proton Experimental); Crisol shows this hint if ME3 fails to start.
 
 ## ⌨️ Command line
 
@@ -152,7 +181,10 @@ Dependencies: `python python-gobject python-requests gtk4 libadwaita libsecret l
 | `~/.config/crisol/config.json` | Settings, manual game ↔ Nexus links |
 | `~/.local/share/crisol/games/` | Installed mods, profiles and load order per game |
 | `~/.local/share/crisol/staging/` | Extracted mods |
-| `~/.local/share/crisol/downloads/` | Downloaded archives |
+| `~/.local/share/crisol/downloads/` | Default folder for downloaded archives |
+| `~/.local/share/crisol/versions/` | Local snapshots and deduplicated mod files |
+| `~/.local/share/crisol/history/`, `assistant/` | Deployment history, favorites, rules and organization |
+| `~/.local/state/crisol/downloads.json` | Recent download results |
 | `~/.local/share/crisol/deploy/`, `backups/` | What is applied to each game and the originals it replaced |
 | `~/.local/share/crisol/me3/` | Generated Mod Engine 3 profiles |
 | `~/.local/share/crisol/saves/` | Save backups (last 5 per game) |
@@ -192,15 +224,15 @@ They build fake games of every type (KCD2, Unreal, loose files, ME3), install mo
 
 ## 🤖 Disclaimer
 
-This project was created **with the help of AI** (Anthropic's Claude, through Claude Code). The code was written together with the AI, then reviewed, tested (see [Tests](#-tests)) and used on a real CachyOS + Hyprland system, but:
+This project was developed **with the help of AI**, including Claude Code and OpenAI Codex. The code was written together with the AI, then reviewed, tested (see [Tests](#-tests)) and used on a real CachyOS + Hyprland system, but:
 
 - It is an **alpha** and is provided **as is**, without warranty of any kind (see the [license](LICENSE)).
 - It writes files into your game folders when you apply mods. Restoring is designed to be exact, but keep backups of anything important (save games especially).
 - Mods that disable anti-cheat (like Mod Engine 3 does) mean **no official online play**; use them at your own risk.
 
-Crisol is an independent project, **not affiliated with or endorsed by Nexus Mods, Valve, FromSoftware or any game publisher**. Game names and artwork belong to their owners; Crisol ships no game artwork — covers are read from your own Steam / Umbral installation and mod images come from Nexus Mods at runtime (the screenshots show the author's installation).
+Crisol is an independent project, **not affiliated with or endorsed by Nexus Mods, Valve, FromSoftware or any game publisher**. Game names and artwork belong to their owners; Crisol ships no game artwork — covers are read from your own Steam / Umbral installation and mod images come from Nexus Mods at runtime (the screenshots use sample data or the author's installation).
 
-Found a bug or something that looks wrong? Please open an issue.
+Found a bug? [Open an issue](https://github.com/madkyp/crisol-app/issues) with your Crisol version, game, loader and steps to reproduce it. Remove personal data and API keys from logs before sharing.
 
 ---
 
