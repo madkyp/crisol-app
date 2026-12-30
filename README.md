@@ -17,9 +17,13 @@ Built with GTK 4 and libadwaita. The interface supports English and Spanish, wit
 
 > **Alpha software.** Keep a separate backup of important saves before testing a new mod setup. Read the [disclaimer](#-disclaimer) before playing online.
 
-![Crisol 0.5.0 in compact view with four example mods, two file conflicts and one pending change](screenshots/workspace-0.5.png)
+## Screenshots · Crisol 0.5.0
 
-*Version 0.5.0 with sample data. Northern Skies wins two file conflicts. Detailed Maps is disabled in the profile, and the change is waiting to be applied.*
+![Home showing seven Steam games, library filters and cover size controls](screenshots/home-0.5.png)
+
+| Preferences · Backup and appearance | Elden Ring · Installed mods and load order |
+|---|---|
+| [![Preferences with backup, theme and language settings](screenshots/preferences-0.5.png)](screenshots/preferences-0.5.png) | [![Elden Ring with five installed mods and a pending change to the Convergence profile](screenshots/elden-ring-0.5.png)](screenshots/elden-ring-0.5.png) |
 
 ## Install on Arch Linux or CachyOS
 
@@ -85,21 +89,6 @@ In **Installed**, use Ctrl or Shift to select multiple mods. Right-click a mod t
 | Crisol closed while changing game files | Close the game and reopen Crisol. Keep the hidden `.crisol-*` directories until recovery finishes. |
 
 **Proton settings:** Tools → Proton can inspect the prefix and launch options. Only install components required by a mod. Close processes using the prefix first. Crisol copies the entire prefix before making changes. Restoring a prefix also replaces the saves and settings inside it.
-
-<details>
-<summary>More screenshots from earlier versions (Spanish interface)</summary>
-
-| Library | Game page: mods and Mod Engine 3 |
-|---|---|
-| ![Library](screenshots/library.png) | ![Elden Ring, installed mods](screenshots/installed.png) |
-| **Search Nexus Mods** | **Mod details and files** |
-| ![Elden Ring, mod search](screenshots/search.png) | ![The Convergence](screenshots/mod.png) |
-| **Nexus collections** | **A collection's mods, installed in order** |
-| ![Elden Ring collections](screenshots/collections.png) | ![Elden Essentials](screenshots/collection.png) |
-| **Mod loader check** (Tainted Grail: BepInEx suggested from Nexus) | **FOMOD installer wizard** |
-| ![Mod loader check](screenshots/loader.png) | ![FOMOD wizard](screenshots/fomod.png) |
-
-</details>
 
 ---
 
