@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from pathlib import Path
 
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
-from .. import APP_NAME, manager, notify
+from .. import jsonio, APP_NAME, manager, notify, advisor, paths
 from ..controller import Controller
 from ..games import Game
 from ..layouts import NotNeeded
 from ..providers.base import ProviderError
 from ..providers.nexus import parse_nxm
+from . import workspace, tools
 from .util import local_texture, placeholder, run_async
 from ..i18n import _
 
@@ -25,12 +27,14 @@ class Task:
     def __init__(self, bar: "TaskBar", title: str, cancellable: bool = False):
         self.bar = bar
         self.cancel = threading.Event()
+        self.cancel.paused = threading.Event()
+        self.transfer = False
         self.row = Gtk.Box(spacing=12)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         top = Gtk.Box(spacing=8)
         self.title = Gtk.Label(label=title, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.title.add_css_class("heading")
-        self.msg = Gtk.Label(xalign=1, css_classes=["dim-label", "caption"])
+        self.msg = Gtk.Label(xalign=1, max_width_chars=42,ellipsize=Pango.EllipsizeMode.END, css_classes=["dim-label", "caption"])
         top.append(self.title)
         top.append(self.msg)
         self.progress = Gtk.ProgressBar()
@@ -40,7 +44,7 @@ class Task:
         if cancellable:
             b = Gtk.Button(icon_name="process-stop-symbolic", tooltip_text=_('Cancelar'), valign=Gtk.Align.CENTER,
                            css_classes=["flat", "circular"])
-            b.connect("clicked", lambda *_u: self.cancel.set())
+            b.connect("clicked", lambda *_u: (self.cancel.set(), self.bar.pump()))
             self.row.append(b)
         self._pulse = GLib.timeout_add(120, self._do_pulse)
         self._known = False
@@ -71,18 +75,145 @@ class TaskBar(Gtk.Revealer):
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["taskbar"])
         self.set_child(self.box)
         self.tasks: list[Task] = []
+        self.pending = []
+        self.active = None
+        self.history = paths.STATE_DIR/"downloads.json"
+        self.paused=False
+
+    def record(self, name, status):
+        entries=jsonio.load(self.history,[])
+        entries.insert(0,[time.strftime("%d/%m %H:%M"),name,status])
+        try:
+            jsonio.save(self.history,entries[:50])
+        except OSError:
+            log.warning("historial de descargas")
+
+    def pause_all(self):
+        self.paused=not self.paused
+        for t in self.tasks:
+            if t.transfer:
+                if self.paused:
+                    t.cancel.paused.set()
+                else:
+                    t.cancel.paused.clear()
+        self.pump()
+
+    def enqueue(self, task, work, done, fail):
+        task.transfer = True
+        if self.paused:
+            task.cancel.paused.set()
+        self.pending.append((task, work, done, fail))
+        self.pump()
+
+    def pump(self):
+        if self.active:
+            return
+        for item in list(self.pending):
+            task, work, done, fail = item
+            if task.cancel.is_set():
+                self.pending.remove(item)
+                fail(manager.DownloadError(_("Cancelar")))
+                return self.pump()
+            if task.cancel.paused.is_set():
+                continue
+            self.active = task
+            self.pending.remove(item)
+            def finish(cb, value):
+                self.active = None
+                try:
+                    cb(value)
+                finally:
+                    self.pump()
+            run_async(work, lambda v, cb=done: finish(cb, v), lambda e, cb=fail: finish(cb, e))
+            break
+
+    def center(self, win):
+        d = Adw.Dialog(title=_("Descargas"), content_width=620, content_height=440)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        scroll = Gtk.ScrolledWindow()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_start=16, margin_end=16,
+                      margin_top=16, margin_bottom=16)
+        scroll.set_child(box)
+        tv.set_content(scroll)
+        d.set_child(tv)
+
+        def refresh():
+            while box.get_first_child():
+                box.remove(box.get_first_child())
+            tasks = ([self.active] if self.active else []) + [i[0] for i in self.pending]
+            tasks += [t for t in self.tasks if t not in tasks]
+            def row(title, actions):
+                line = Gtk.Box(spacing=6)
+                line.append(Gtk.Label(label=title, xalign=0, wrap=True, hexpand=True))
+                for label, fn in actions:
+                    names = {_("Reanudar"):"media-playback-start-symbolic", _("Pausar"):"media-playback-pause-symbolic",
+                             "↑":"go-up-symbolic", "×":"process-stop-symbolic"}
+                    btn = Gtk.Button(icon_name=names[label],tooltip_text={"↑":_("Priorizar"),"×":_("Cancelar")}.get(label,label))
+                    btn.connect("clicked", lambda b, f=fn: (f(), self.pump(), refresh()))
+                    line.append(btn)
+                box.append(line)
+            if any(t.transfer for t in tasks) or self.paused:
+                toggle=Gtk.Button(label=_("Reanudar todo") if self.paused else _("Pausar todo"),halign=Gtk.Align.END)
+                toggle.connect("clicked",lambda b:(self.pause_all(),refresh()))
+                box.append(toggle)
+            if not tasks:
+                row(_("Sin descargas activas"), [])
+            for t in tasks:
+                actions = []
+                if t.transfer:
+                    event = t.cancel.paused
+                    actions.append((_("Reanudar") if event.is_set() else _("Pausar"),
+                                    event.clear if event.is_set() else event.set))
+                    if t != self.active:
+                        def first(task=t):
+                            self.pending.sort(key=lambda i: i[0] != task)
+                        actions.append(("↑", first))
+                    actions.append(("×", t.cancel.set))
+                row(t.title.get_text(), actions)
+                if t is self.active:
+                    box.append(Gtk.ProgressBar(fraction=t.progress.get_fraction(), show_text=True))
+                if t.msg.get_text():
+                    box.append(Gtk.Label(label=t.msg.get_text(),xalign=0,wrap=True,css_classes=["caption","dim-label"]))
+            q = win._queue
+            if q:
+                for i in range(q["index"] + 1, len(q["items"])):
+                    def move(index=i):
+                        if win._queue is q and index > q["index"]:
+                            q["items"].insert(q["index"]+1, q["items"].pop(index))
+                    row(q["items"][i].name, [("↑", move)])
+            entries=jsonio.load(self.history,[])
+            if entries:
+                box.append(Gtk.Label(label=_("Historial"),xalign=0,css_classes=["title-3"],margin_top=14))
+                for stamp,name,status in entries:
+                    row(stamp + "   " + name + " · " + status,[])
+            return True
+        refresh()
+        timer = GLib.timeout_add(2000, refresh)
+        d.connect("closed", lambda obj: GLib.source_remove(timer))
+        d.present(win)
 
     def add(self, title: str, cancellable: bool = False) -> Task:
         t = Task(self, title, cancellable)
         self.tasks.append(t)
+        self.update_count()
         self.box.append(t.row)
+        t.row.set_visible(len(self.tasks)<=2)
         self.set_reveal_child(True)
         return t
+
+    def update_count(self):
+        if hasattr(self,"counter"):
+            self.counter.set_label(str(len(self.tasks)))
+            self.counter.set_visible(bool(self.tasks))
 
     def remove(self, t: Task) -> None:
         if t in self.tasks:
             self.tasks.remove(t)
             self.box.remove(t.row)
+        self.update_count()
+        for task in self.tasks[:2]:
+            task.row.set_visible(True)
         self.set_reveal_child(bool(self.tasks))
 
 
@@ -92,46 +223,61 @@ class GameCard(Gtk.Box):
     WIDTH, HEIGHT = 190, 285
 
     def __init__(self, ctl: Controller, game: Game):
-        # Tamaño fijo: la portada se ve entera, sin que GTK la estire y la vuelva a recortar.
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["game-card"], hexpand=False,
-                         halign=Gtk.Align.START, width_request=self.WIDTH)
+        compact = ctl.cfg.cover_size == 3
+        self.WIDTH = [146, 184, 222, 42][ctl.cfg.cover_size]
+        self.HEIGHT = self.WIDTH*3//2
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL if compact else Gtk.Orientation.VERTICAL,
+                         css_classes=["game-card"], hexpand=compact, halign=Gtk.Align.FILL if compact else Gtk.Align.START,
+                         width_request=self.WIDTH)
         self.game = game
-        tex = (local_texture(game.cover, self.WIDTH, self.HEIGHT, smart=True)
-               or local_texture(game.hero, self.WIDTH, self.HEIGHT, smart=True))
-        frame = Gtk.Box(width_request=self.WIDTH, height_request=self.HEIGHT, css_classes=["cover"],
-                        overflow=Gtk.Overflow.HIDDEN, hexpand=False)
-        if tex:
-            frame.append(Gtk.Picture(paintable=tex, content_fit=Gtk.ContentFit.FILL, can_shrink=False,
-                                     width_request=self.WIDTH, height_request=self.HEIGHT))
-        else:
-            ph = placeholder(size=56)
-            ph.set_hexpand(True)
-            ph.set_vexpand(True)
-            frame.append(ph)
+        frame = Gtk.Stack(width_request=self.WIDTH, height_request=self.HEIGHT, css_classes=["cover"],
+                          overflow=Gtk.Overflow.HIDDEN, transition_type=Gtk.StackTransitionType.CROSSFADE,
+                          transition_duration=180)
+        frame.add_named(Adw.Spinner(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, width_request=24,height_request=24),"loading")
         self.append(frame)
+        def load():
+            if not self.get_parent():
+                return False
+            tex = (local_texture(game.cover, self.WIDTH, self.HEIGHT, smart=True)
+                   or local_texture(game.hero, self.WIDTH, self.HEIGHT, smart=True))
+            frame.add_named(Gtk.Picture(paintable=tex, content_fit=Gtk.ContentFit.COVER) if tex else placeholder(size=32),"image")
+            frame.set_visible_child_name("image")
+            return False
+        GLib.idle_add(load, priority=GLib.PRIORITY_LOW)
         st = manager.context(game).state
         n = len(st.mods)
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=12, margin_end=12,
                        margin_top=10, margin_bottom=12)
         name = Gtk.Label(label=game.name, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=1, hexpand=True,
                          css_classes=["card-name"], tooltip_text=game.name)
-        meta = Gtk.Box(spacing=6)
-        meta.append(Gtk.Label(label="Steam" if game.source == "steam" else "Umbral", css_classes=["chip", game.source]))
-        if not ctl.compatible(game):
-            meta.append(Gtk.Label(label=_('Sin Nexus'), css_classes=["chip"]))
-        if manager.context(game).game_updated():
-            meta.append(Gtk.Label(label="⚠", css_classes=["chip", "warning"],
-                                  tooltip_text=_("El juego se ha actualizado desde que aplicaste los mods")))
-        if n:  # abajo, no sobre la portada: así no tapa el logo del juego
-            meta.append(Gtk.Label(label=_("{0}/{1} mods").format(len(st.profile.enabled), n),
-                                  css_classes=["chip", "accent"]))
-            upd = sum(1 for m in st.mods.values() if m.update_available)
-            if upd:
-                meta.append(Gtk.Label(label="↑ {0}".format(upd), css_classes=["chip", "success"],
-                                      tooltip_text=(_("{0} actualizaciones") if upd > 1 else _("1 actualización"))
-                                      .format(upd)))
-        info.append(name)
+        name.set_wrap(True)
+        name.set_lines(2)
+        top = Gtk.Box(spacing=3)
+        top.append(name)
+        def favorite(btn):
+            if game.key in ctl.cfg.favorites:
+                ctl.cfg.favorites.remove(game.key)
+            else:
+                ctl.cfg.favorites.append(game.key)
+            ctl.cfg.save()
+            btn.set_icon_name("starred-symbolic" if game.key in ctl.cfg.favorites else "non-starred-symbolic")
+            self.get_root().refresh_library()
+        star = Gtk.Button(icon_name="starred-symbolic" if game.key in ctl.cfg.favorites else "non-starred-symbolic",
+                          tooltip_text=_("Favoritos"), css_classes=["flat","circular"])
+        star.connect("clicked",favorite)
+        top.append(star)
+        info.append(top)
+        meta = Gtk.Box(spacing=5)
+        icon, hint, style = workspace.status(manager.context(game))
+        meta.append(Gtk.Image(icon_name=icon, tooltip_text=hint, css_classes=[style]))
+        text = ("Steam" if game.source=="steam" else "Umbral") + (f" · {len(st.profile.enabled)}/{n}" if n else "")
+        if compact:
+            text += "   ·   " + hint
+        meta.append(Gtk.Label(label=text, xalign=0, css_classes=["caption"], ellipsize=Pango.EllipsizeMode.END,
+                              max_width_chars=1, hexpand=True))
         info.append(meta)
+        info.set_hexpand(True)
+        info.set_size_request(-1 if compact else self.WIDTH-24,-1)
         self.append(info)
 
 
@@ -144,10 +290,16 @@ class LibraryPage(Adw.NavigationPage):
         self.ctl = win.ctl
         tv = Adw.ToolbarView()
         hb = Adw.HeaderBar()
-        self.search = Gtk.SearchEntry(placeholder_text=_('Buscar juego…'), width_chars=26)
-        self.search.connect("search-changed", lambda *_u: self.grid.invalidate_filter())
+        self.shown = []
+        self.add_css_class("crisol-page")
+        self.mode = "home"
+        hb.pack_end(workspace.button("folder-download-symbolic",_("Descargas"),lambda:win.taskbar.center(win)))
+        hb.pack_start(workspace.button("sidebar-show-symbolic", _("Navegación"), lambda: win.shell.toggle()))
+        self.search = Gtk.SearchEntry(placeholder_text=_("Juegos y mods · Ctrl+K"), width_chars=28)
+        self.search.connect("search-changed", lambda *_u: self.refilter())
         hb.set_title_widget(self.search)
         menu = Gio.Menu()
+        menu.append(_("Atajos de teclado"),"win.shortcuts")
         menu.append(_('Preferencias'), "win.prefs")
         menu.append(_('Volver a buscar juegos'), "win.rescan")
         menu.append(_('Acerca de {0}').format(APP_NAME), "win.about")
@@ -158,13 +310,14 @@ class LibraryPage(Adw.NavigationPage):
                        margin_top=20, margin_bottom=24)
         head = Gtk.Box(spacing=12)
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
-        titles.append(Gtk.Label(label=_('Biblioteca'), xalign=0, css_classes=["library-title"]))
+        self.heading = Gtk.Label(label=_("Biblioteca"), xalign=0, css_classes=["library-title"])
+        titles.append(self.heading)
         self.sub = Gtk.Label(label=_('Buscando juegos…'), xalign=0, css_classes=["library-sub"])
         titles.append(self.sub)
         head.append(titles)
         self.source = Gtk.DropDown.new_from_strings([_('Todos'), "Steam", "Umbral"])
         self.source.set_valign(Gtk.Align.CENTER)
-        self.source.connect("notify::selected", lambda *_u: self.grid.invalidate_filter())
+        self.source.connect("notify::selected", lambda *_u: self.refilter())
         head.append(self.source)
         self.show_all = Gtk.ToggleButton(label=_('Mostrar todos'), valign=Gtk.Align.CENTER,
                                          active=self.ctl.cfg.show_all_games,
@@ -172,12 +325,33 @@ class LibraryPage(Adw.NavigationPage):
         self.show_all.connect("toggled", self._toggle_all)
         head.append(self.show_all)
         body.append(head)
+        self.overview = Adw.WrapBox(child_spacing=6,line_spacing=6)
+        self.counts = []
+        for mode in ("all","updates","issues","stars"):
+            btn = Gtk.ToggleButton(css_classes=["flat"])
+            btn.connect("clicked",lambda b,m=mode: self.win.shell.filter(m))
+            self.overview.append(btn)
+            self.counts.append(btn)
+        self.overview.append(Gtk.Box(hexpand=True))
+        self.sorter = Gtk.DropDown.new_from_strings([_("Nombre"),_("Recientes"),_("Actividad"),_("Mods"),_("Actualizaciones")])
+        self.scale = Gtk.DropDown.new_from_strings([_("Pequeñas"),_("Medianas"),_("Grandes"),_("Lista")])
+        for widget, attr, tip in [(self.sorter,"library_sort",_("Ordenar")), (self.scale,"cover_size",_("Portadas"))]:
+            widget.set_selected(getattr(self.ctl.cfg,attr))
+            widget.set_tooltip_text(tip)
+            widget.connect("notify::selected",lambda w,p,a=attr: self.option(a,w.get_selected()))
+            self.overview.append(widget)
+        body.append(self.overview)
+        self.no_results = Gtk.Label(label=_("Sin resultados. Revisa los filtros."),visible=False,margin_top=24)
+        body.append(self.no_results)
 
+        self.mod_favorites=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
+        body.append(self.mod_favorites)
         self.grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False, column_spacing=18,
                                 row_spacing=18, valign=Gtk.Align.START, max_children_per_line=12,
                                 css_classes=["game-grid"], activate_on_single_click=True)
         self.grid.set_filter_func(self._filter)
         self.grid.connect("child-activated", lambda _g, child: self.win.open_game(child.get_child().game))
+        self.search.connect("activate",self.open_match)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         self.stack.add_named(Adw.Spinner(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
                                          width_request=48, height_request=48), "loading")
@@ -195,25 +369,98 @@ class LibraryPage(Adw.NavigationPage):
         self.ctl.cfg.save()
         self.populate()
 
-    def _filter(self, child) -> bool:
-        g: Game = child.get_child().game
+    def open_match(self, entry):
+        matches=[g for g in self.shown if self.matches(g)]
+        if matches:
+            g=matches[0]
+            self.win.open_game(g)
+            page=self.win.current_game_page(g)
+            if page and entry.get_text().casefold() not in g.name.casefold():
+                page.stack.set_visible_child_name("installed")
+                page.filter_entry.set_text(entry.get_text())
+                page.filter_entry.grab_focus()
+
+    def option(self, key, value):
+        setattr(self.ctl.cfg,key,value)
+        self.ctl.cfg.save()
+        self.populate()
+
+    def refilter(self):
+        self.grid.invalidate_filter()
+        child=self.mod_favorites.get_first_child()
+        while child:
+            child.set_visible(self.search.get_text().casefold() in child.get_tooltip_text().casefold())
+            child=child.get_next_sibling()
+        self.no_results.set_visible(bool(self.shown) and not any(self.matches(g) for g in self.shown) and not self.mod_favorites.get_visible())
+
+    def _filter(self, child):
+        return self.matches(child.get_child().game)
+
+    def matches(self,g):
         src = self.source.get_selected()
         if src == 1 and g.source != "steam" or src == 2 and g.source != "umbral":
             return False
-        q = self.search.get_text().strip().lower()
-        return not q or q in g.name.lower()
+        q = self.search.get_text().strip().casefold()
+        return not q or q in g.name.casefold() or any(q in m.name.casefold() for m in manager.context(g).state.mods.values())
 
-    def populate(self) -> None:
+    def populate(self):
         self.grid.remove_all()
+        cfg = self.ctl.cfg
         games = self.ctl.games
-        shown = [g for g in games if self.ctl.cfg.show_all_games or self.ctl.compatible(g)]
-        for g in shown:
-            self.grid.append(GameCard(self.ctl, g))
-        compat = sum(1 for g in games if self.ctl.compatible(g))
-        self.sub.set_label(_("{0} juegos detectados · {1} con mods en Nexus Mods").format(len(games), compat))
-        self.stack.set_visible_child_name("grid" if shown else "empty")
+        stats = {}
+        for g in games:
+            ctx = manager.context(g)
+            stats[g.key] = (len(ctx.state.mods),sum(m.update_available for m in ctx.state.mods.values()),
+                            advisor.health(ctx)=="🔴", max((int(p.stem) for p in (paths.DATA_DIR/"history"/g.safe_key).glob("*.json")
+                                                          if p.stem.isdigit()),default=0))
+        visible = [g for g in games if cfg.show_all_games or self.ctl.compatible(g) or stats[g.key][0] or g.key in cfg.favorites]
+        groups = [visible, [g for g in visible if stats[g.key][1]], [g for g in visible if stats[g.key][2]],
+                  [g for g in visible if g.key in cfg.favorites]]
+        modes = ["all","updates","issues","stars"]
+        titles = [_("Biblioteca"), _("Actualizaciones"), _("Avisos"), _("Favoritos")]
+        for btn, group, mode, title in zip(self.counts,groups,modes,titles,strict=True):
+            btn.set_label(f"{title}  {len(group)}")
+            btn.set_active(mode==self.mode)
+        home = self.mode=="home"
+        index = 0 if home else modes.index(self.mode)
+        self.heading.set_label(_("Inicio") if home else titles[index])
+        def key(g):
+            n,updates,issues,stamp = stats[g.key]
+            recent = cfg.recent.index(g.key) if g.key in cfg.recent else 999
+            sort = [0,recent,-stamp,-n,-updates][cfg.library_sort]
+            return (g.key not in cfg.favorites if home else False, recent if home and not cfg.library_sort else sort,g.name.casefold())
+        self.shown = sorted(groups[index],key=key)
+        while self.mod_favorites.get_first_child():
+            self.mod_favorites.remove(self.mod_favorites.get_first_child())
+        if self.mode=="stars":
+            for g in games:
+                data = jsonio.load(advisor.file(manager.context(g),"favorites"),{})
+                for info in data.values():
+                    def show(game=g,record=info):
+                        from ..providers.base import ModInfo
+                        self.win.open_game(game)
+                        page=self.win.current_game_page(game)
+                        if page:
+                            page.open_mod(ModInfo(**record))
+                    item=workspace.link("starred-symbolic",g.name+" · "+info["name"],show)
+                    self.mod_favorites.append(item)
+        self.mod_favorites.set_visible(bool(self.mod_favorites.get_first_child()))
+        self.grid.set_max_children_per_line(1 if cfg.cover_size==3 else 12)
+        self.grid.set_min_children_per_line(1)
+        self.grid.set_row_spacing(6 if cfg.cover_size==3 else 16)
+        for g in self.shown:
+            self.grid.append(GameCard(self.ctl,g))
+        stats_text=_("1 juego detectado") if len(games)==1 else _("{0} juegos detectados").format(len(games))
+        self.sub.set_label(stats_text+"  ·  "+_("{0} mods").format(sum(v[0] for v in stats.values())))
+        self.stack.set_visible_child_name("grid" if self.shown else "empty")
+        self.stack.set_visible(bool(self.shown) or not self.mod_favorites.get_visible())
+        self.empty.set_title(_("Sin resultados. Revisa los filtros.") if games else _("No hay juegos compatibles"))
+        self.empty.set_description(_("Marca una estrella para guardar un juego.") if index==3 else "")
+        self.refilter()
+        self.win.shell.populate()
 
     def loading(self) -> None:
+        self.stack.set_visible(True)
         self.stack.set_visible_child_name("loading")
 
 
@@ -233,14 +480,15 @@ class MainWindow(Adw.ApplicationWindow):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(self.nav)
         box.append(self.taskbar)
-        self.toasts.set_child(box)
+        self.shell = workspace.Shell(self, box)
+        self.toasts.set_child(self.shell.view)
         self.set_content(self.toasts)
         self._pending_nxm: list[str] = []
         self._waiting: dict[tuple[str, int, int], Task] = {}
         self._queue: dict | None = None   # colección en instalación: {game, domain, name, items, index}
         self._scanned = False
         self._open_game = open_game
-        for name, cb in (("prefs", self.show_prefs), ("rescan", lambda: self.rescan()), ("about", self.show_about)):
+        for name, cb in (("shortcuts",self.shell.shortcuts), ("prefs", self.show_prefs), ("rescan", lambda: self.rescan()), ("about", self.show_about)):
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda *_a, cb=cb: cb())
             self.add_action(a)
@@ -251,6 +499,13 @@ class MainWindow(Adw.ApplicationWindow):
         run_async(selfupdate.latest, self._new_version)
 
     def _on_close(self, *_u):
+        page = self.current_game_page()
+        if page and page.pending.get_reveal_child() and not getattr(self,"_confirmed",False):
+            def proceed():
+                self._confirmed=True
+                self.close()
+            self.leave(proceed)
+            return True
         w, h = self.get_default_size()
         self.ctl.cfg.window_width, self.ctl.cfg.window_height = w, h
         self.ctl.cfg.save()
@@ -270,7 +525,11 @@ class MainWindow(Adw.ApplicationWindow):
         self.library.loading()
 
         def done(_games):
+            if self.ctl.recovery_messages:
+                self.error(_("Recuperación"), "\n".join(self.ctl.recovery_messages))
             self._scanned = True
+            if not self._open_game and not self._pending_nxm and not self.get_visible_dialog() and not self.current_game_page():
+                workspace.welcome(self)
             self.library.populate()
             self._notify_game_updates()
             self._auto_check_updates()
@@ -368,7 +627,22 @@ class MainWindow(Adw.ApplicationWindow):
 
     def open_game(self, game: Game) -> None:
         from .game_page import GamePage
-        self.nav.push(GamePage(self, game))
+        def show():
+            self.shell.hide()
+            cfg=self.ctl.cfg
+            cfg.recent = ([game.key]+[k for k in cfg.recent if k!=game.key])[:100]
+            cfg.save()
+            self.shell.populate()
+            self.nav.replace([self.library,GamePage(self,game)])
+        if not self.current_game_page(game):
+            self.leave(show)
+
+    def leave(self, fn):
+        page=self.current_game_page()
+        if page and page.pending.get_reveal_child():
+            tools.confirm(self, _("Cambios pendientes"), _("El perfil está guardado. Los cambios seguirán pendientes de aplicar al juego."),fn)
+        else:
+            fn()
 
     def current_game_page(self, game: Game | None = None):
         from .game_page import GamePage
@@ -443,6 +717,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         def done(rec):
             task.done()
+            self.taskbar.record(game.name+" · "+rec.name,_("Instalado"))
             if not self.ctl.cfg.keep_archives:
                 manager.delete_archive(ctx, rec.uid)
             if not in_queue:
@@ -458,6 +733,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         def fail(e):
             task.done()
+            self.taskbar.record(task.title.get_text(),_("Cancelada") if task.cancel.is_set() else _("Error"))
             if in_queue:
                 if task.cancel.is_set():
                     self.toast(_('Instalación de la colección «{0}» detenida').format(self._queue['name']))
@@ -477,7 +753,7 @@ class MainWindow(Adw.ApplicationWindow):
                 self.toast(_('Descarga cancelada. Vuelve a pulsar «Slow download» y continuará donde se quedó.'), 6)
             else:
                 self.error(_('No se pudo instalar el mod'), e)
-        run_async(work, done, fail)
+        self.taskbar.enqueue(task, work, done, fail)
 
     # ---------- colecciones: instalar varios mods en orden ----------
     def install_collection(self, game: Game, domain: str, name: str, items: list, on_done=None) -> None:

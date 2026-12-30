@@ -108,7 +108,8 @@ def backup(game: Game, reason: str, protect: str = "") -> dict | None:
     dest = _dir(game) / stamp
     for d in dirs:
         shutil.copytree(roots[d.root] / d.rel, dest / d.root / d.rel)
-    meta = {"time": time.time(), "reason": reason, "size": total,
+    from .vault import save_link
+    meta = {"configuration": save_link(game), "time": time.time(), "reason": reason, "size": total,
             "dirs": [{"root": d.root, "rel": d.rel, "size": d.size} for d in dirs]}
     jsonio.save(dest / "backup.json", meta)
     for old in backups(game)[KEEP:]:

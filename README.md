@@ -3,7 +3,7 @@
 # 錬 Crisol
 
 [![tests](https://github.com/madkyp/crisol-app/actions/workflows/tests.yml/badge.svg)](https://github.com/madkyp/crisol-app/actions/workflows/tests.yml)
-![Version 0.2.1](https://img.shields.io/badge/version-0.2.1-informational)
+![Version 0.5.0](https://img.shields.io/badge/version-0.5.0-informational)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Arch / CachyOS](https://img.shields.io/badge/Arch%20%2F%20CachyOS-Hyprland-1793d1)
@@ -14,6 +14,12 @@
 **A mod manager for Steam and [Umbral](https://github.com/madkyp/umbral-project) games on Arch / CachyOS**, built with GTK4 / libadwaita, with **Nexus Mods** as the mod source.
 
 Crisol finds the games you have installed, searches Nexus Mods for each one, downloads and verifies the mods and manages their **load order** like Vortex or Mod Organizer: drag and drop, profiles, file conflicts and a one-click **restore the game without mods**. It knows how each engine loads mods: copying files into the game, writing a `mod_order.txt`, prefixing Unreal `.pak` files, or launching FromSoftware games through **Mod Engine 3** without touching the game at all. It also tells you **whether a game needs a mod loader** (ME3, BepInEx, MelonLoader, UE4SS) and where to get it.
+
+### 0.5.0 workspace
+
+Use the sidebar to switch between games, favorites, downloads and activity. Ctrl+K searches installed games and mods. In a game, use Ctrl+F to filter, Ctrl+I to import and Ctrl+Enter to preview and apply. Ctrl+A selects visible mods. Ctrl+Z and Ctrl+Y undo and redo profile edits in the current session. Switching profiles or applying changes resets that history. Recover removed mods from Versions.
+
+Use the row menu to assign a category, add a divider or lock a load position. Grouping by category only changes the view. Disable grouping to reorder. Preferences offers light, dark and system themes and a folder for future downloads. Existing archives stay in place.
 
 > The interface is in **English and Spanish** (*Preferences → Language*; by default, your system's).
 
@@ -69,7 +75,10 @@ Using **ELDEN RING** + **The Convergence** as the example (interface in Spanish;
 - **Disk space** per mod and per game; delete the downloaded archives (one or all) or choose not to keep them at all.
 
 ### 🛡️ Reversible
-- Mods are applied with **reflinks** (instant copies on btrfs / xfs that use no extra space; hard links or plain copies elsewhere).
+- **Preview** lists planned file changes and estimates free space before applying. The game menu includes **Diagnostics** and **History** (last 50 operations per game).
+- File deployments use a recovery journal. If Crisol exits mid-operation, reopen it with the game closed to recover the previous files. Keep the hidden `.crisol-*` folders until recovery completes.
+- New deployments record SHA-256 checksums for installed files and original backups. Legacy deployments use metadata until reapplied.
+- Mods are applied with **reflinks** (instant copies on btrfs / xfs that use no extra space; independent copies elsewhere).
 - Game files a mod replaces are moved to a backup first. **Restore game without mods** removes exactly what Crisol placed and brings the originals back — verified to leave the game folder byte-for-byte as it was (size, mtime and inode of every file).
 - Files changed by someone else meanwhile (e.g. Steam's *Verify integrity*) are left alone.
 - **Never while the game is running**: applying, restoring or reinstalling is blocked while the game is open (Steam's launch process, Proton `.exe` processes in the game folder, Umbral's `running.json`).

@@ -23,7 +23,7 @@ flowbox.game-grid > flowboxchild:focus-visible { outline: 2px solid var(--accent
 }
 .game-card .cover { border-radius: 15px 15px 0 0; background: #20242d; }
 .game-card .card-name { font-weight: 700; font-size: 11pt; }
-.game-card .card-meta { font-size: 9pt; color: alpha(white, 0.55); }
+.game-card .card-meta { font-size: 9pt; color: alpha(white, 0.74); }
 
 .chip {
   border-radius: 999px;
@@ -45,7 +45,7 @@ flowbox.game-grid > flowboxchild:focus-visible { outline: 2px solid var(--accent
 /* ---------- cabecera del juego ---------- */
 .game-hero {
   border-radius: 22px;
-  padding: 24px 28px;
+  padding: 12px 18px;
   background-color: #151820;
   background-size: cover;
   background-position: center;
@@ -62,7 +62,7 @@ flowbox.game-grid > flowboxchild:focus-visible { outline: 2px solid var(--accent
   border-radius: 14px;
   box-shadow: 0 10px 30px alpha(black, 0.55);
 }
-.game-hero .hero-title { font-size: 28pt; font-weight: 800; letter-spacing: -0.5px; color: white; }
+.game-hero .hero-title { font-size: 19pt; font-weight: 800; letter-spacing: -0.5px; color: white; }
 .game-hero .hero-sub { color: alpha(white, 0.72); }
 
 .pill { border-radius: 999px; padding: 8px 22px; font-weight: 700; }
@@ -81,7 +81,7 @@ flowbox.mod-grid > flowboxchild { padding: 0; border-radius: 14px; }
 }
 .mod-card .thumb { border-radius: 13px 13px 0 0; background: #20242d; }
 .mod-card .mod-name { font-weight: 700; }
-.mod-card .mod-meta { font-size: 9pt; color: alpha(white, 0.55); }
+.mod-card .mod-meta { font-size: 9pt; color: alpha(white, 0.74); }
 .mod-card .mod-summary { font-size: 9.5pt; color: alpha(white, 0.75); }
 
 .mod-picture { border-radius: 14px; background: #20242d; }
@@ -96,7 +96,7 @@ list.load-order > row {
   transition: background 120ms ease;
 }
 list.load-order > row:hover { background: #1d2029; }
-list.load-order > row.disabled-mod { opacity: 0.55; }
+list.load-order > row.disabled-mod { opacity: 0.76; }
 list.load-order > row.drop-above { box-shadow: inset 0 3px 0 var(--accent-bg-color); }
 list.load-order > row.drop-below { box-shadow: inset 0 -3px 0 var(--accent-bg-color); }
 .order-pos {
@@ -134,3 +134,84 @@ list.load-order > row.drop-below { box-shadow: inset 0 -3px 0 var(--accent-bg-co
   background: alpha(#f6c343, 0.08);
   border: 1px solid alpha(#f6c343, 0.25);
 }
+
+/* Controles de biblioteca, selección y línea temporal */
+window.crisol { color: #f4f5f7; }
+.game-hero { border-radius: 16px; }
+.game-hero .hero-cover { border-radius: 9px; }
+.game-hero .hero-sub { color: #d3dae6; }
+.game-hero .pill { padding: 5px 16px; }
+.game-card .cover { border-radius: 12px; }
+.game-card, .mod-card { transition: background 160ms ease, border-color 160ms ease; }
+.game-card:hover, .mod-card:hover { background: #242833; }
+list.load-order > row:selected {
+  background: color-mix(in srgb, var(--accent-bg-color) 20%, var(--window-bg-color));
+  border-color: var(--accent-bg-color);
+  color: var(--window-fg-color);
+}
+.timeline {
+  border-radius: 12px;
+  padding: 12px;
+  background: alpha(currentColor,0.055);
+  border-left: 3px solid var(--accent-bg-color);
+}
+.timeline button:checked { color: var(--accent-fg-color); background: var(--accent-bg-color); }
+window.crisol.day { background-color: #f5f6f9; color: #20232a; }
+.day .game-card, .day .mod-card, .day list.load-order > row:not(:selected), .day .taskbar {
+  background: #ffffff; color: #21262d; border-color: #d8dee8;
+}
+.day .game-card:hover, .day .mod-card:hover, .day list.load-order > row:not(:selected):hover { background: #edf0f5; }
+.day .library-sub, .day .mod-meta, .day .mod-summary, .day .drag-handle { color: #475268; }
+.day .chip { background: #e8ebf3; color: #27354a; }
+.day .chip.warning { color: #774500; background: #ffedc5; }
+.day .chip.error { color: #a51d27; background: #ffe4e6; }
+.day .chip.success { color: #07543a; background: #d2f6e8; }
+.day .apply-bar { background: #fff3ea; color: #392818; }
+.day .game-hero { color: white; }
+.day .game-hero button:not(.suggested-action) { background: #384054; color: white; }
+.day .order-pos { color: #884212; }
+
+/* Controles con contraste estable aunque cambie la paleta del escritorio. */
+window.crisol {
+  --surface-crisol: #242833;
+  --text-crisol: #f4f5f7;
+  --base-crisol: #101217;
+  --muted-crisol: #b7c1d1;
+}
+window.crisol.day {
+  --surface-crisol: #e3e7ed;
+  --text-crisol: #20232a;
+  --base-crisol: #f5f6f9;
+  --muted-crisol: #4a5262;
+}
+window.crisol navigation-page, window.crisol .crisol-page {
+  background-color: var(--base-crisol);
+  color: var(--text-crisol);
+}
+window.crisol button:not(.flat):not(.suggested-action):not(.destructive-action):not(:checked),
+window.crisol searchentry, window.crisol entry, window.crisol .boxed-list,
+window.crisol inline-view-switcher {
+  background-color: var(--surface-crisol);
+  background-image: none;
+  color: var(--text-crisol);
+}
+window.crisol button:not(.flat):not(.suggested-action):not(.destructive-action):hover {
+  background-color: color-mix(in srgb,var(--surface-crisol) 84%,var(--text-crisol));
+}
+window.crisol button:checked:not(.suggested-action) {
+  background-color: color-mix(in srgb,var(--surface-crisol) 72%,var(--accent-bg-color));
+  color: var(--text-crisol);
+}
+window.crisol searchentry placeholder, window.crisol entry placeholder {
+  color: var(--muted-crisol);
+}
+window.crisol .game-card .success { color: #57d9a3; }
+window.crisol.day .game-card .success { color: #07543a; }
+window.crisol .game-card .warning { color: #f6c453; }
+window.crisol.day .game-card .warning { color: #774500; }
+window.crisol .game-card .error { color: #ff6b78; }
+window.crisol.day .game-card .error { color: #a51d27; }
+window.crisol .game-hero .hero-title { color: white; }
+window.crisol .game-hero .hero-sub { color: #e4e9f1; }
+window.crisol .game-hero .pill { min-height: 28px; }
+window.crisol .game-card .card-name { font-size: 10.5pt; }

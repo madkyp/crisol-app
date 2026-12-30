@@ -8,7 +8,16 @@ from . import jsonio, paths
 
 @dataclass
 class Config:
-    accent: str = "#e0703a"
+    accent: str = "#ff8038"
+    theme: int = 0
+    cover_size: int = 1
+    library_sort: int = 0
+    favorites: list[str] = field(default_factory=list)
+    recent: list[str] = field(default_factory=list)
+    sidebar: bool = True
+    compact: bool = False
+    welcomed: bool = False
+    download_folder: str = ""
     language: str = ""           # "" = el del sistema, "es" o "en" (se aplica al reiniciar)
     show_all_games: bool = False
     show_adult: bool = False

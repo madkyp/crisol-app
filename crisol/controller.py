@@ -5,6 +5,7 @@ import logging
 
 from . import manager, secrets
 from .config import Config
+from .i18n import _
 from .games import Game, fetch_missing_covers, scan_all
 from .providers.base import ProviderError
 from .providers.nexus import Nexus
@@ -23,6 +24,15 @@ class Controller:
     # ---------- bloqueantes (llamar desde hilos) ----------
     def scan(self, refresh: bool = True) -> list[Game]:
         games = scan_all()
+        self.recovery_messages = []
+        for game in games:
+            ctx = manager.context(game)
+            if ctx.deployer.journal.path.exists():
+                try:
+                    if manager.recover_pending(ctx):
+                        self.recovery_messages.append(game.name + " · " + _("Operación interrumpida recuperada"))
+                except Exception as exc:
+                    self.recovery_messages.append(f"{game.name} · {exc}")
         if refresh:
             fetch_missing_covers(games)
         have_table = bool(self.nexus.games(refresh))  # tabla de juegos de Nexus (caché semanal)

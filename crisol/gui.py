@@ -32,7 +32,7 @@ class CrisolApp(Adw.Application):
         Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         Gtk.StyleContext.add_provider_for_display(display, self.accent_css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
         quit_ = Gio.SimpleAction.new("quit", None)
-        quit_.connect("activate", lambda *_u: self.quit())
+        quit_.connect("activate", lambda *_u: self.win.close() if self.win else self.quit())
         self.add_action(quit_)
         self.set_accels_for_action("app.quit", ["<Ctrl>q"])
         # Para las notificaciones: mostrar la ventana o ir a la página de un juego.
@@ -55,17 +55,22 @@ class CrisolApp(Adw.Application):
     def set_accent(self, color: str) -> None:
         # Los temas de GTK del usuario (p. ej. Catppuccin de HyDE) redefinen el acento con prioridad de
         # usuario; el de Crisol va por encima para que la opción de Preferencias se respete.
+        import re
+        if not re.fullmatch(r"#[a-fA-F0-9]{6}", color):
+            color = "#ff8038"
+        rgb = [int(color[i:i+2],16)/255 for i in (1,3,5)]
+        fg = "#101217" if sum(x**2.2 * w for x,w in zip(rgb,(.2126,.7152,.0722),strict=True)) > .20 else "white"
         self.accent_css.load_from_string(
             f"@define-color accent_bg_color {color};\n@define-color accent_color {color};\n"
-            f"@define-color accent_fg_color white;\n"
-            f":root {{ --accent-bg-color: {color}; --accent-fg-color: white; }}\n"
+            f"@define-color accent_fg_color {fg};\n"
+            f":root {{ --accent-bg-color: {color}; --accent-fg-color: {fg}; }}\n"
             # El tema puede pintar estos widgets con colores fijos en vez de con la variable.
-            f"button.suggested-action, splitbutton.suggested-action > button {{ background-color: {color}; color: white; }}\n"
+            f"button.suggested-action, splitbutton.suggested-action > button {{ background-color: {color}; color: {fg}; }}\n"
             f"button.suggested-action:hover {{ background-color: color-mix(in srgb, {color} 88%, white); }}\n"
             f"button.suggested-action:active {{ background-color: color-mix(in srgb, {color} 80%, black); }}\n"
             f"button.suggested-action:disabled {{ background-color: alpha({color}, 0.35); color: alpha(white, 0.5); }}\n"
             f"switch:checked {{ background-color: {color}; }}\n"
-            f"check:checked, radio:checked {{ background-color: {color}; color: white; }}\n"
+            f"check:checked, radio:checked {{ background-color: {color}; color: {fg}; }}\n"
             f"progressbar > trough > progress {{ background-color: {color}; }}\n"
             f"spinner, .spinner {{ color: {color}; }}\n")
 

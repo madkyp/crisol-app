@@ -4,6 +4,9 @@ Todo lo de aquí es bloqueante (red, disco): la interfaz lo llama desde hilos.
 """
 from __future__ import annotations
 
+from copy import deepcopy
+import fcntl
+from contextlib import contextmanager
 import functools
 import logging
 import os
@@ -17,7 +20,7 @@ from pathlib import Path
 
 import requests
 
-from . import archive, fomod, paths, running, saves, secrets
+from . import advisor, vault, jsonio, archive, fomod, paths, running, saves, secrets
 from .deploy import Deployer, Plan, Report, make_plan
 from .games import Game
 from .layouts import LAYOUTS, Layout, LayoutError, detect
@@ -126,17 +129,24 @@ def download(url: str, dest: Path, expected_size: int = 0, progress: Progress | 
                     have = 0
                 total = have + int(r.headers.get("Content-Length") or 0) or expected_size
                 done = have
+                started = time.monotonic()
                 if resumed:
                     log.info("reanudando %s desde %.1f MB", dest.name, have / 1e6)
                 with tmp.open("ab" if resumed else "wb") as f:
                     for chunk in r.iter_content(1 << 20):
+                        if cancel and hasattr(cancel, "paused"):
+                            while cancel.paused.is_set() and not cancel.wait(0.2):
+                                started += 0.2
                         if cancel and cancel.is_set():
                             # El .part se conserva para poder reanudar más tarde.
                             raise DownloadError(_('Descarga cancelada (se podrá reanudar)'))
                         f.write(chunk)
                         done += len(chunk)
                         if progress and total:
-                            extra = " (reanudada)" if resumed else ""
+                            speed = (done-have)/max(.01,time.monotonic()-started)
+                            extra = f" · {speed/1e6:.1f} MB/s · {max(0,int((total-done)/speed))} s" if speed else ""
+                            if resumed:
+                                extra += " (reanudada)"
                             progress(done / total, f"{done / 1e6:.1f} / {total / 1e6:.1f} MB{extra}")
     except requests.RequestException as e:
         raise DownloadError(_('La descarga se ha cortado: {0}. Vuelve a pulsar «Slow download» y continuará donde se quedó.').format(e)) from e
@@ -264,6 +274,8 @@ def install_archive(ctx: GameContext, archive_path: Path, rec: ModRecord, layout
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     if final.exists():
+        if rec.uid in st.mods:
+            vault.capture(st, _("Versión anterior"), rec.uid)
         shutil.rmtree(final)
     tmp.rename(final)
     rec.files = [list(m) for m in mapping.files]
@@ -480,7 +492,7 @@ def install_from_nxm(ctx: GameContext, nexus: Nexus, link: NxmLink, progress: Pr
             existing = titled[0]
         elif len(same_mod) == 1:
             existing = same_mod[0]
-    rec = existing or ModRecord(uid=ctx.state.new_uid(), name=info.name)
+    rec = deepcopy(existing) if existing else ModRecord(uid=ctx.state.new_uid(), name=info.name)
     old_archive = Path(rec.archive) if rec.archive else None
     rec.provider, rec.game_domain = "nexus", link.domain
     rec.mod_id, rec.file_id = link.mod_id, link.file_id
@@ -575,11 +587,59 @@ def backup_saves(ctx: GameContext, reason: str, every: float = 600) -> dict | No
         return None
 
 
-def apply(ctx: GameContext, progress: Progress | None = None) -> Report:
+@contextmanager
+def deployment_lock(ctx):
     with game_lock(ctx.game):
+        paths.DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
+        with ctx.deployer.manifest_path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+
+def recover_pending(ctx):
+    with deployment_lock(ctx):
+        if ctx.deployer.journal.path.exists():
+            ensure_closed(ctx)
+            ctx.deployer.journal.recover()
+            ctx.state.dirty_deploy = True
+            ctx.state.save()
+            ctx.deployer.journal.record([_("Operación interrumpida recuperada")])
+            return True
+    return False
+
+
+def review(ctx, deep=False):
+    with deployment_lock(ctx):
+        if ctx.deployer.journal.path.exists():
+            return [], [_("Recuperación pendiente")]
+        plan = ctx.plan(with_internal=deep)
+        external = ctx.layout.external
+        _targets, lines, errors = ctx.deployer.inspect(None if external else plan, deep)
+        if external:
+            lines.insert(0, str(ctx.me3_profile))
+            lines.extend(m.name for m in ctx.state.enabled_ordered())
+        if deep or external:
+            for mod in (ctx.state.mods.values() if deep else ctx.state.enabled_ordered()):
+                base = ctx.state.staging(mod.uid)
+                for name in [*(f[0] for f in mod.files), *mod.packages, *mod.natives]:
+                    if not (base / name).exists():
+                        errors.append(_("Ausente: {0}").format(base / name))
+        lines[:0] = ["⚠ " + line for line in advisor.issues(ctx)]
+        return lines, errors
+
+
+def apply(ctx: GameContext, progress: Progress | None = None) -> Report:
+    with deployment_lock(ctx):
+        if ctx.deployer.journal.path.exists():
+            ensure_closed(ctx)
+            ctx.deployer.journal.recover()
         layout = ctx.layout
         if not layout.external:
             ensure_closed(ctx)
+        ctx.state._snapshot = ""
+        if ctx.state.mods and all(ctx.state.staging(u).is_dir() for u in ctx.state.mods):
+            ctx.state._snapshot = vault.capture(ctx.state, _("Al aplicar")).name
+        if not layout.external:
             backup_saves(ctx, _('antes de aplicar mods'))
         if layout.external:
             # ME3: el juego no se toca; solo se escribe el perfil con los mods activos en orden.
@@ -587,7 +647,11 @@ def apply(ctx: GameContext, progress: Progress | None = None) -> Report:
                 ctx.deployer.purge(progress)  # por si antes se aplicó con otro tipo de juego
             mods = ctx.state.enabled_ordered()
             ctx.me3_profile.parent.mkdir(parents=True, exist_ok=True)
-            ctx.me3_profile.write_text(layout.profile_text(mods, ctx.state.staging))
+            tmp = ctx.me3_profile.with_suffix(".tmp")
+            tmp.write_text(layout.profile_text(mods, ctx.state.staging))
+            tmp.replace(ctx.me3_profile)
+            jsonio.save(vault.root(ctx.state) / "me3.info", vault.summary(ctx.state))
+            ctx.deployer.journal.record([_("perfil ME3"), ctx.state.active, *(m.name for m in mods)])
             ctx.state.dirty_deploy = False
             ctx.mark_build()
             return Report(placed=sum(len(m.packages) + len(m.natives) for m in mods), method=_("perfil ME3"))
@@ -652,11 +716,14 @@ def me3_command(ctx: GameContext, for_launch: bool = False) -> list[str] | None:
 
 
 def restore(ctx: GameContext, progress: Progress | None = None) -> Report:
-    with game_lock(ctx.game):
+    with deployment_lock(ctx):
+        if ctx.deployer.journal.path.exists():
+            ensure_closed(ctx)
+            ctx.deployer.journal.recover()
         if ctx.deployer.is_deployed():
             ensure_closed(ctx)
-        ctx.me3_profile.unlink(missing_ok=True)
         r = ctx.deployer.purge(progress)
+        ctx.me3_profile.unlink(missing_ok=True)
         ctx.state.dirty_deploy = bool(ctx.state.enabled_ordered())
         ctx.state.save()
         return r

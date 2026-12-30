@@ -22,7 +22,17 @@ class ModDialog(Adw.Dialog):
         self.info = info
         self.domain = page.ctx.state.nexus_domain
         tv = Adw.ToolbarView()
-        tv.add_top_bar(Adw.HeaderBar())
+        from . import tools
+        head = Adw.HeaderBar()
+        star = Gtk.ToggleButton(label="★", tooltip_text=_("Favoritos"))
+        star.set_active(str(info.mod_id) in tools.jsonio.load(tools.advisor.file(page.ctx, "favorites"), {}))
+        star.connect("clicked", lambda b: b.set_active(tools.favorite(page, self.info)))
+        head.pack_start(star)
+        gallery = Gtk.Button(icon_name="view-fullscreen-symbolic", tooltip_text=_("Galería"))
+        gallery.connect("clicked", lambda b: tools.gallery(self.win, [(self.info.name, self.info.picture or self.info.thumbnail)]
+                        + [(m.name, m.thumbnail) for m in page.ctx.state.ordered()]))
+        head.pack_start(gallery)
+        tv.add_top_bar(head)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_start=24, margin_end=24,
                            margin_top=6, margin_bottom=24)
         pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, height_request=260, hexpand=True)

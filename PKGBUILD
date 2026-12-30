@@ -1,7 +1,7 @@
 # Maintainer: madky
 pkgname=crisol
-pkgver=0.3.0
-pkgrel=24
+pkgver=0.5.0
+pkgrel=1
 pkgdesc="Mod manager for Steam and Umbral games on Arch/Hyprland, with Nexus Mods (GTK4/libadwaita)"
 arch=('any')
 url='https://github.com/madkyp/crisol-app'
@@ -9,6 +9,7 @@ license=('MIT')
 depends=('python' 'python-gobject' 'python-requests' 'gtk4' 'libadwaita' 'libsecret' 'libarchive'
          'desktop-file-utils' 'xdg-utils')
 optdepends=('umbral: detect games from the Umbral launcher'
+            "protontricks: optional Steam prefix configuration"
             'steam: detect Steam games')
 # Built from the project tree (clone the repo, then run makepkg -si).
 source=()

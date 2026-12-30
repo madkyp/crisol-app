@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from gi.repository import Adw, GLib, Gtk
 
-from .. import nxm_handler, secrets
+from .. import nxm_handler, secrets, paths
+from . import workspace
 from .util import run_async
 from ..i18n import _
 
-ACCENTS = [(_('Brasa'), "#e0703a"), (_('Azul'), "#3584e4"), (_('Verde'), "#2ec27e"), (_('Violeta'), "#9141ac"),
+ACCENTS = [(_('Brasa'), "#ff8038"), (_('Azul'), "#3584e4"), (_('Verde'), "#2ec27e"), (_('Violeta'), "#9141ac"),
            (_('Rosa'), "#e66198"), (_('Ámbar'), "#e5a50a"), (_('Turquesa'), "#2190a4")]
 KEYS_URL = "https://www.nexusmods.com/users/myaccount?tab=api%20access"
 
@@ -60,6 +61,24 @@ class PrefsDialog(Adw.PreferencesDialog):
                              active=self.ctl.cfg.keep_archives)
         keep.connect("notify::active", self._keep)
         disk.add(keep)
+        folder=Adw.ActionRow(title=_("Carpeta para nuevas descargas"), subtitle=GLib.markup_escape_text(str(paths.DOWNLOADS_DIR)),activatable=True)
+        folder.add_suffix(Gtk.Image(icon_name="folder-open-symbolic"))
+        def choose(row):
+            dialog=Gtk.FileDialog(title=_("Carpeta para nuevas descargas"))
+            def selected(d,res):
+                try:
+                    path=d.select_folder_finish(res).get_path()
+                except GLib.Error:
+                    return
+                if path:
+                    from pathlib import Path
+                    self.ctl.cfg.download_folder=path
+                    self.ctl.cfg.save()
+                    paths.DOWNLOADS_DIR=Path(path)
+                    row.set_subtitle(GLib.markup_escape_text(path))
+            dialog.select_folder(win,None,selected)
+        folder.connect("activated",choose)
+        disk.add(folder)
         page.add(disk)
 
         from .. import notify
@@ -102,6 +121,13 @@ class PrefsDialog(Adw.PreferencesDialog):
                                    selected=sel)
         self.accent.connect("notify::selected", self._accent)
         look.add(self.accent)
+        scheme=Adw.ComboRow(title=_("Tema"),model=Gtk.StringList.new([_("Oscuro"),_("Claro"),_("Sistema")]),selected=self.ctl.cfg.theme)
+        def change_theme(row,prop):
+            self.ctl.cfg.theme=row.get_selected()
+            self.ctl.cfg.save()
+            workspace.theme(win)
+        scheme.connect("notify::selected",change_theme)
+        look.add(scheme)
         from ..i18n import LANGUAGES
         self._langs = list(LANGUAGES)
         lang = Adw.ComboRow(title=_("Idioma"), subtitle=_("Se aplica al volver a abrir Crisol"),

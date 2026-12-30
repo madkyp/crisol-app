@@ -8,10 +8,11 @@
   borra las carpetas que se crearon y quedaron vacías.
 
 Los archivos se colocan con reflink (copia instantánea en btrfs/xfs, no ocupa espacio y el juego no
-puede tocar el staging); si no se puede, enlace duro; y si tampoco, copia normal.
+puede tocar el staging); si no se puede, copia normal.
 """
 from __future__ import annotations
 
+import json
 import errno
 import fcntl
 import logging
@@ -26,15 +27,12 @@ from . import jsonio, paths
 from .layouts import Layout
 from .store import GameState
 from .i18n import _
+from .transaction import DeployError, Journal, checked, digest
 
 log = logging.getLogger(__name__)
 FICLONE = 0x40049409
 
 Progress = Callable[[float, str], None]
-
-
-class DeployError(Exception):
-    pass
 
 
 @dataclass
@@ -103,12 +101,8 @@ def _place(src: Path, dst: Path) -> str:
         dst.unlink(missing_ok=True)
         if e.errno not in (errno.EOPNOTSUPP, errno.EXDEV, errno.EINVAL, errno.ENOTTY):
             raise
-    try:
-        os.link(src, dst)
-        return "hardlink"
-    except OSError:
-        shutil.copy2(src, dst)
-        return "copy"
+    shutil.copy2(src, dst)
+    return "copy"
 
 
 def _stamp(p: Path) -> dict:
@@ -175,51 +169,140 @@ class Deployer:
         self.manifest_path = paths.DEPLOY_DIR / f"{safe_key}.json"
         self.backup_root = paths.BACKUPS_DIR / safe_key
 
+        self.journal = Journal(self)
+
     def manifest(self) -> dict:
-        return jsonio.load(self.manifest_path, {"files": {}, "dirs": []})
+        try:
+            return json.loads(self.manifest_path.read_text())
+        except FileNotFoundError:
+            return {"files": {}, "dirs": []}
 
     def is_deployed(self) -> bool:
         return bool(self.manifest().get("files"))
 
+    def inspect(self, plan=None, deep=False):
+        man = self.manifest()
+        old = man["files"]
+        if not self.root.is_dir() or man.get("game_dir", str(self.root)) != str(self.root):
+            raise DeployError(str(self.root))
+        lines, errors = [], []
+        sizes = {}
+        def reserve(root, size):
+            dev = root.stat().st_dev
+            sizes.setdefault(dev, [root, 0])[1] += size
+
+        reserve(paths.DATA_DIR, 1024 * 1024)
+        targets = set(old)
+        changed = set()
+        for rel, info in old.items():
+            dst = checked(self.root, rel)
+            bk = checked(self.backup_root, rel)
+            if info.get("backup"):
+                if not bk.is_file() or (info.get("original") and digest(bk) != info["original"]):
+                    errors.append(_("Respaldo ausente o dañado: {0}").format(bk))
+                elif bk.stat().st_dev != self.root.stat().st_dev:
+                    reserve(self.root, bk.stat().st_size)
+            if not dst.exists():
+                lines.append(_("Ausente: {0}").format(rel))
+            elif not self.ours(dst, info):
+                changed.add(rel)
+                lines.append(_("Cambio externo: {0}").format(rel))
+            if deep and not info.get("sha256"):
+                lines.append(_("Sin huella previa: {0}").format(rel))
+        incoming = set()
+        if plan is not None:
+            for name in [*plan.files, *plan.generated]:
+                dst = ci_resolve(self.root, name)
+                rel = str(dst.relative_to(self.root))
+                checked(self.root, rel)
+                if rel in incoming or dst.is_dir():
+                    errors.append(_("Destino incompatible: {0}").format(rel))
+                bk = checked(self.backup_root, rel)
+                if bk.exists() and not old.get(rel, {}).get("backup"):
+                    errors.append(_('Ya hay una copia de seguridad de {0}; no se sobrescribe. Revisa backups/ antes de seguir.').format(rel))
+                incoming.add(rel)
+                targets.add(rel)
+                lines.append((_("Sustituir") if dst.exists() else _("Añadir")) + " · " + rel)
+                if name in plan.files:
+                    src = plan.files[name][1]
+                    if not src.is_file():
+                        errors.append(_("Ausente: {0}").format(src))
+                        continue
+                    reserve(self.root, src.stat().st_size)
+                else:
+                    reserve(self.root, len(plan.generated[name]))
+                if dst.is_file() and dst.stat().st_dev != paths.DATA_DIR.stat().st_dev:
+                    reserve(paths.DATA_DIR, dst.stat().st_size)
+            lines.extend(_("Conflicto: {0}").format(c.target) for c in plan.conflicts)
+        for rel in sorted(set(old) - incoming):
+            dst = self.root / rel
+            if rel not in changed:
+                lines.append((_("Restaurar") if old[rel]["backup"] else _("Quitar")) + " · " + rel)
+        for root, size in sizes.values():
+            free = shutil.disk_usage(root).free
+            msg = _("{0}: {1:.1f} MiB previstos, {2:.1f} MiB libres").format(root, size/2**20, free/2**20)
+            lines.insert(0, msg)
+            if free < size:
+                errors.append(msg)
+        return targets, lines, errors
+
+    @staticmethod
+    def ours(dst, info):
+        return (dst.is_file() and not dst.is_symlink()
+                and all(info[k] == v for k, v in _stamp(dst).items())
+                and (not info.get("sha256") or digest(dst) == info["sha256"]))
+
     def deploy(self, state: GameState, layout: Layout, progress: Progress | None = None) -> Report:
-        """Quita lo anterior y aplica el perfil activo."""
-        report = self.purge(progress)
         plan = make_plan(state, layout)
-        for uid, src in plan.files.values():
-            if not src.is_file():
-                raise DeployError(_('Falta un archivo del mod «{0}»: {1}. Reinstálalo.').format(state.mods[uid].name, src.name))
-        man = {"game_dir": str(self.root), "profile": state.active, "time": time.time(), "files": {}, "dirs": []}
+        targets, lines, errors = self.inspect(plan)
+        if errors:
+            raise DeployError("\n".join(errors))
+        with self.journal.transaction(targets, [_("Aplicar mods"), state.active,
+                                                 *(m.name for m in state.enabled_ordered()), *lines]):
+            return self._deploy(state, plan, progress)
+
+    def purge(self, progress=None):
+        targets, lines, errors = self.inspect()
+        if errors:
+            raise DeployError("\n".join(errors))
+        with self.journal.transaction(targets, [_("Restaurar"), *lines]):
+            return self._purge(progress)
+
+    def _deploy(self, state, plan, progress):
+        resolved = {name: ci_resolve(self.root, name) for name in [*plan.files, *plan.generated]}
+        report = self._purge(progress, replacing=True)
+        from .vault import summary
+        man = {"applied": summary(state), "game_dir": str(self.root), "profile": state.active, "time": time.time(), "files": {}, "dirs": []}
         methods: set[str] = set()
         items: list[tuple[str, str, Path | bytes]] = [(t, u, s) for t, (u, s) in plan.files.items()]
         items += [(t, "", data) for t, data in plan.generated.items()]
-        try:
-            for i, (target, uid, src) in enumerate(items):
-                if progress and i % 25 == 0:
-                    progress(i / max(1, len(items)), target)
-                dst = ci_resolve(self.root, target)
-                rel = dst.relative_to(self.root).as_posix()
-                self._mkdirs(dst.parent, man)
-                backup = False
-                if dst.exists() or dst.is_symlink():
-                    if dst.is_dir():
-                        raise DeployError(_('Un mod quiere poner un archivo donde el juego tiene una carpeta: {0}').format(rel))
-                    bk = self.backup_root / rel
-                    if bk.exists():
-                        raise DeployError(_('Ya hay una copia de seguridad de {0}; no se sobrescribe. Revisa backups/ antes de seguir.').format(rel))
-                    bk.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(dst, bk)
-                    backup = True
-                    report.backed_up += 1
-                if isinstance(src, bytes):
-                    dst.write_bytes(src)
-                    method = "generated"
-                else:
-                    method = _place(src, dst)
-                    methods.add(method)
-                man["files"][rel] = {"uid": uid, "backup": backup, **_stamp(dst)}
-                report.placed += 1
-        finally:
-            jsonio.save(self.manifest_path, man)
+        for i, (target, uid, src) in enumerate(items):
+            if progress and i % 25 == 0:
+                progress(i / max(1, len(items)), target)
+            dst = resolved[target]
+            rel = dst.relative_to(self.root).as_posix()
+            self._mkdirs(dst.parent, man)
+            backup = False
+            if dst.exists() or dst.is_symlink():
+                if dst.is_dir():
+                    raise DeployError(_('Un mod quiere poner un archivo donde el juego tiene una carpeta: {0}').format(rel))
+                bk = self.backup_root / rel
+                if bk.exists():
+                    raise DeployError(_('Ya hay una copia de seguridad de {0}; no se sobrescribe. Revisa backups/ antes de seguir.').format(rel))
+                bk.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(dst, bk)
+                backup = True
+                report.backed_up += 1
+            if isinstance(src, bytes):
+                dst.write_bytes(src)
+                method = "generated"
+            else:
+                method = _place(src, dst)
+                methods.add(method)
+            man["files"][rel] = {"uid": uid, "backup": backup, "sha256": digest(dst),
+                                 "original": digest(bk) if backup else None, **_stamp(dst)}
+            report.placed += 1
+        jsonio.save(self.manifest_path, man)
         report.method = ", ".join(sorted(methods))
         report.notes = plan.notes
         state.dirty_deploy = False
@@ -238,7 +321,7 @@ class Deployer:
             m.mkdir()
             man["dirs"].append(m.relative_to(self.root).as_posix())
 
-    def purge(self, progress: Progress | None = None) -> Report:
+    def _purge(self, progress: Progress | None = None, replacing=False) -> Report:
         """Deja el juego como estaba antes de Crisol."""
         report = Report()
         man = self.manifest()
@@ -248,23 +331,21 @@ class Deployer:
                 progress(i / max(1, len(files)), rel)
             dst = self.root / rel
             bk = self.backup_root / rel
-            ours = False
-            if dst.is_file() and not dst.is_symlink():
-                st = dst.stat()
-                ours = (st.st_size, st.st_mtime_ns, st.st_ino) == (info["size"], info["mtime_ns"], info["ino"])
-            if ours:
+            if info.get("backup") and not bk.is_file():
+                raise DeployError(_("Respaldo ausente o dañado: {0}").format(bk))
+            if self.ours(dst, info):
                 dst.unlink()
                 report.removed += 1
             elif dst.exists():
                 # Lo ha cambiado otro (p. ej. «Verificar archivos» de Steam): se respeta y el
                 # respaldo, ya inútil, se aparta en vez de borrarse.
                 report.kept_changed.append(rel)
-                if bk.exists():
-                    old = bk.with_name(bk.name + f".crisol-old-{int(time.time())}")
+                if info.get("backup") and bk.exists():
+                    old = bk.with_name(bk.name + f".crisol-old-{time.time_ns()}")
                     bk.rename(old)
                 continue
             if info.get("backup") and bk.exists():
-                bk.parent.mkdir(parents=True, exist_ok=True)
+                dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(bk, dst)
                 report.restored += 1
         for rel in sorted(man.get("dirs") or [], key=lambda r: r.count("/"), reverse=True):
@@ -280,7 +361,8 @@ class Deployer:
                     d.rmdir()
                 except OSError:
                     pass
-        self.manifest_path.unlink(missing_ok=True)
+        if not replacing:
+            self.manifest_path.unlink(missing_ok=True)
         if report.kept_changed:
             log.warning("archivos cambiados por otro programa, se dejan: %s", report.kept_changed)
         return report

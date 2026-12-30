@@ -18,6 +18,10 @@ log = logging.getLogger("crisol")
 
 
 def setup_logging(debug: bool) -> None:
+    from .config import Config
+    folder = Config.load().download_folder
+    if folder and Path(folder).is_absolute() and Path(folder).is_dir():
+        paths.DOWNLOADS_DIR = Path(folder)
     paths.ensure_dirs()
     handlers: list[logging.Handler] = [logging.FileHandler(paths.LOG_DIR / "crisol.log", mode="w")]
     if debug:

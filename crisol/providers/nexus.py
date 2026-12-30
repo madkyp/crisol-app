@@ -312,7 +312,7 @@ class Nexus(ModProvider):
         reqs = (((n.get("modRequirements") or {}).get("nexusRequirements") or {}).get("nodes")) or []
         info.requirements = [{"mod_id": int(r["modId"]) if r.get("modId") else None, "name": r.get("modName") or "",
                               "url": r.get("url") or "", "external": bool(r.get("externalRequirement")),
-                              "notes": r.get("notes") or ""} for r in reqs]
+                              "notes": r.get("notes") or "", **({"foreign": True} if r.get("gameId") and str(r["gameId"]) != str(self.game_id(game_domain)) else {})} for r in reqs]
         return info
 
     def files(self, game_domain, mod_id) -> list[FileInfo]:

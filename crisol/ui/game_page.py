@@ -10,7 +10,10 @@ from pathlib import Path
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from .. import games, manager, paths
+from .. import games, manager, paths, advisor, vault
+from . import tools, workspace
+from .editor import Editor
+from .. import edits
 from ..deploy import Conflict, Plan
 from ..games import Game
 from ..layouts import LAYOUTS
@@ -25,21 +28,36 @@ log = logging.getLogger(__name__)
 PAGE_SIZE = 24
 
 
-class GamePage(Adw.NavigationPage):
+class GamePage(Adw.NavigationPage, Editor):
     def __init__(self, win, game: Game):
         super().__init__(title=game.name, tag=f"game-{game.key}")
         self.win = win
         self.ctl = win.ctl
         self.game = game
         self.ctx = manager.context(game)
+        self.add_css_class("crisol-page")
         self._offset = 0
         self._query_id = 0
         self._plan: Plan | None = None
         self._missing: dict[str, list[dict]] = {}
 
         tv = Adw.ToolbarView()
-        hb = Adw.HeaderBar(show_title=False)
+        self.init_editor(tv)
+        hb = Adw.HeaderBar(show_title=False,show_back_button=False)
+        hb.pack_start(workspace.button("go-previous-symbolic",_("Biblioteca"),lambda:win.leave(lambda:win.nav.pop_to_page(win.library))))
+        hb.pack_start(workspace.button("sidebar-show-symbolic",_("Navegación"),lambda:win.shell.toggle()))
+        self.undo_btn = workspace.button("edit-undo-symbolic",_("Deshacer · Ctrl+Z"),lambda:self.undo_edit())
+        self.redo_btn = workspace.button("edit-redo-symbolic",_("Rehacer · Ctrl+Y"),lambda:self.undo_edit(True))
+        hb.pack_start(self.undo_btn)
+        hb.pack_start(self.redo_btn)
+        hb.pack_end(workspace.button("preferences-system-symbolic",_("Ajustes del juego…"),self.show_settings))
+        hb.pack_end(workspace.button("folder-download-symbolic",_("Descargas"),lambda:win.taskbar.center(win)))
+        hub=Gtk.Button(label=_("Herramientas"))
+        hub.connect("clicked",lambda b:self.show_tools("mods"))
+        hb.pack_end(hub)
         menu = Gio.Menu()
+        menu.append(_("Diagnóstico"), "game.check")
+        menu.append(_("Historial"), "game.history")
         menu.append(_('Ajustes del juego…'), "game.settings")
         menu.append(_('Abrir carpeta del juego'), "game.open-dir")
         menu.append(_('Abrir carpeta de descargas'), "game.open-downloads")
@@ -54,8 +72,9 @@ class GamePage(Adw.NavigationPage):
         hb.pack_end(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, tooltip_text=_('Más opciones')))
         tv.add_top_bar(hb)
         group = Gio.SimpleActionGroup()
-        for name, cb in (("settings", self.show_settings), ("open-dir", lambda: _open(game.install_dir)),
-                         ("open-downloads", lambda: _open(Path.home() / ".local/share/crisol/downloads")),
+        for name, cb in (("check", lambda: self.review(True)),
+                         ("history", self.history), ("settings", self.show_settings), ("open-dir", lambda: _open(game.install_dir)),
+                         ("open-downloads", lambda: _open(paths.DOWNLOADS_DIR)),
                          ("export-list", lambda: modlist_dialog.export_dialog(self)),
                          ("import-list", lambda: modlist_dialog.import_dialog(self)),
                          ("cover-set", self.pick_cover), ("cover-clear", self.clear_cover)):
@@ -66,17 +85,21 @@ class GamePage(Adw.NavigationPage):
         self._cover_clear_action.set_enabled(games.has_own_cover(game.key))
         self.insert_action_group("game", group)
 
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_start=28, margin_end=28,
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=16, margin_end=16,
                        margin_top=8, margin_bottom=24)
+        self.details=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=6)
         body.append(self._build_hero())
         self.update_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         body.append(self.update_box)
         self.restored_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         body.append(self.restored_box)
         self.loader_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        body.append(self.loader_box)
+        self.details.append(self.loader_box)
+        self.technical=Gtk.Expander(label=_("Detalles técnicos y lanzamiento"),child=self.details)
+        body.append(self.technical)
         self._update_checked = False
-        self.stack = Adw.ViewStack(vexpand=True)
+        self.stack = Adw.ViewStack(vexpand=True,vhomogeneous=False,hhomogeneous=False)
+        self.stack.set_enable_transitions(True)
         self.stack.add_titled_with_icon(self._build_search(), "search", _('Buscar mods'), "system-search-symbolic")
         self.installed_page = self.stack.add_titled_with_icon(self._build_installed(), "installed", _('Instalados'),
                                                               "view-list-bullet-symbolic")
@@ -86,7 +109,16 @@ class GamePage(Adw.NavigationPage):
         self._collections_loaded = False
         switcher = Adw.InlineViewSwitcher(stack=self.stack, halign=Gtk.Align.START)
         switcher.add_css_class("round")
-        body.append(switcher)
+        controls=Adw.WrapBox(child_spacing=6,line_spacing=4)
+        controls.append(switcher)
+        controls.append(Gtk.Box(hexpand=True))
+        for icon,tip,name in [("document-open-recent-symbolic",_("Versiones"),"versions"),
+                              ("system-search-symbolic",_("Diagnóstico"),"trial"),
+                              ("applications-system-symbolic",_("Compatibilidad"),"linux"),
+                              ("document-save-symbolic",_("Partidas"),"saves"),
+                              ("starred-symbolic",_("Favoritos"),"stars")]:
+            controls.append(workspace.button(icon,tip,lambda key=name:self.show_tools(key)))
+        body.append(controls)
         body.append(self.stack)
         self.scroll = Gtk.ScrolledWindow(child=body, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
         tv.set_content(self.scroll)
@@ -121,8 +153,8 @@ class GamePage(Adw.NavigationPage):
             Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
             hero.add_css_class(cls)
-        row = Gtk.Box(spacing=26, hexpand=True)
-        icon_box = Gtk.Box(width_request=150, height_request=225, css_classes=["hero-cover"],
+        row = Gtk.Box(spacing=16, hexpand=True)
+        icon_box = Gtk.Box(width_request=76, height_request=114, css_classes=["hero-cover"],
                            overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.START, halign=Gtk.Align.START,
                            hexpand=False, tooltip_text=_('Pulsa para cambiar la portada'))
         icon_box.set_cursor(Gdk.Cursor.new_from_name("pointer"))
@@ -131,10 +163,10 @@ class GamePage(Adw.NavigationPage):
         icon_box.add_controller(click)
         self.cover_box = icon_box
         self._fill_cover()
-        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True, valign=Gtk.Align.FILL)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True, valign=Gtk.Align.FILL)
         title = Gtk.Label(label=g.name, xalign=0, wrap=True, css_classes=["hero-title"])
         info.append(title)
-        chips = Gtk.Box(spacing=6)
+        chips = Adw.WrapBox(child_spacing=6,line_spacing=4)
         chips.append(Gtk.Label(label="Steam" if g.source == "steam" else "Umbral", css_classes=["chip", g.source]))
         self.domain_chip = Gtk.Label(css_classes=["chip"])
         chips.append(self.domain_chip)
@@ -142,22 +174,23 @@ class GamePage(Adw.NavigationPage):
         chips.append(self.layout_chip)
         self.loader_chip = Gtk.Label(css_classes=["chip"])
         chips.append(self.loader_chip)
-        info.append(chips)
+        self.details.append(chips)
         path = Gtk.Label(label=_tilde(str(g.install_dir)), xalign=0,
                          ellipsize=Pango.EllipsizeMode.MIDDLE, css_classes=["hero-sub", "caption"])
-        info.append(path)
+        self.details.append(path)
         self.hero_status = Gtk.Label(xalign=0, css_classes=["hero-sub"], wrap=True)
         info.append(self.hero_status)
         spacer = Gtk.Box(vexpand=True)
         info.append(spacer)
-        actions = Gtk.Box(spacing=10)
+        actions = Adw.WrapBox(child_spacing=8,line_spacing=4)
         self.apply_btn = Gtk.Button(label=_('Aplicar mods'), css_classes=["pill", "suggested-action"])
         self.apply_btn.connect("clicked", lambda *_u: self.apply())
         self.restore_btn = Gtk.Button(label=_('Restaurar juego sin mods'), css_classes=["pill"])
         self.restore_btn.connect("clicked", lambda *_u: self.confirm_restore())
         actions.append(self.apply_btn)
+        self.restore_btn.set_halign(Gtk.Align.START)
         actions.append(self.restore_btn)
-        self.play_btn = Gtk.Button(css_classes=["pill"], visible=False)
+        self.play_btn = Gtk.Button(css_classes=["pill","suggested-action"], visible=False)
         self.play_btn.set_child(Adw.ButtonContent(icon_name="media-playback-start-symbolic", label=_('Jugar con mods')))
         self.play_btn.connect("clicked", lambda *_u: self.play())
         actions.append(self.play_btn)
@@ -172,7 +205,7 @@ class GamePage(Adw.NavigationPage):
         g, box = self.game, self.cover_box
         while (c := box.get_first_child()) is not None:
             box.remove(c)
-        tex = local_texture(g.cover, 150, 225, smart=True) or local_texture(g.icon, 150, 225, smart=True)
+        tex = local_texture(g.cover, 76, 114, smart=True) or local_texture(g.icon, 76, 114, smart=True)
         if tex:
             box.append(Gtk.Picture(paintable=tex, content_fit=Gtk.ContentFit.COVER))
         else:
@@ -240,13 +273,16 @@ class GamePage(Adw.NavigationPage):
         else:
             txt = _('Perfil «{0}»: {1} de {2} mods activos · el juego está sin mods.').format(st.active, n_on, n)
         self.hero_status.set_label(txt)
-        self.apply_btn.set_sensitive(bool(n) and (st.dirty_deploy or not deployed))
+        self.hero_status.set_tooltip_text(txt)
+        self.apply_btn.set_sensitive((bool(n) or deployed) and (st.dirty_deploy or not deployed))
         self.restore_btn.set_sensitive(deployed)
         external = lay.external
-        self.restore_btn.set_label(_('Quitar perfil de ME3') if external else _('Restaurar juego sin mods'))
+        self.restore_btn.set_label(_("Desactivar mods de ME3") if external else _("Volver al juego original"))
         self.apply_btn.set_label(_('Guardar perfil de ME3') if external else _('Aplicar mods'))
-        self.play_btn.set_visible(external)
-        self.play_btn.set_sensitive(deployed and not st.dirty_deploy)
+        self.play_btn.set_visible(external or (self.game.source=="steam" and deployed and bool(n_on)))
+        self.apply_btn.set_visible(not st.dirty_deploy and not deployed and bool(n))
+        self.restore_btn.set_visible(deployed)
+        self.play_btn.set_sensitive(deployed and not st.dirty_deploy and bool(n_on))
         ld = self.ctx.loader()
         if ld is None:
             self.loader_chip.set_visible(False)
@@ -405,7 +441,7 @@ class GamePage(Adw.NavigationPage):
     # ================================================================ instalados
     def _build_installed(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12)
-        bar = Gtk.Box(spacing=8)
+        bar = Adw.WrapBox(child_spacing=8,line_spacing=4)
         bar.append(Gtk.Label(label=_('Perfil'), css_classes=["dim-label"]))
         self.profiles = Gtk.DropDown()
         self.profiles.connect("notify::selected", self._profile_selected)
@@ -428,6 +464,9 @@ class GamePage(Adw.NavigationPage):
         self.update_all.connect("clicked", lambda *_u: self.update_mods(
             [m for m in self.ctx.state.ordered() if m.update_available]))
         bar.append(self.update_all)
+        imp.set_child(Gtk.Image(icon_name="document-open-symbolic"))
+        upd.set_child(Gtk.Image(icon_name="view-refresh-symbolic"))
+        upd.set_tooltip_text(_("Buscar actualizaciones"))
         bar.append(imp)
         bar.append(upd)
         box.append(bar)
@@ -446,11 +485,11 @@ class GamePage(Adw.NavigationPage):
                                     tooltip_text=_('Borra los archivos descargados de este juego; los mods siguen instalados'))
         self.space_btn.connect("clicked", lambda *_u: self.delete_archives())
         space.append(self.space_btn)
-        box.append(space)
+        self.details.append(space)
         self.order_hint = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label", "caption"])
-        box.append(self.order_hint)
+        self.details.append(self.order_hint)
         self.launch_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.append(self.launch_box)
+        self.details.append(self.launch_box)
         self.notes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.append(self.notes)
         fbar = Gtk.Box(spacing=8)
@@ -459,21 +498,25 @@ class GamePage(Adw.NavigationPage):
         fbar.append(self.filter_entry)
         self._filters = [("all", _('Todos')), ("enabled", _('Activos')), ("disabled", _('Desactivados')),
                          ("update", _('Con actualización')), ("conflict", _('Con conflictos')),
-                         ("missing", _('Les falta algo')), ("note", _('Con nota'))]
+                         ("missing", _('Requisitos pendientes')), ("note", _('Con nota'))]
         self.filter_kind = Gtk.DropDown.new_from_strings([n for _k, n in self._filters])
         self.filter_kind.connect("notify::selected", lambda *_u: self._apply_filter())
         fbar.append(self.filter_kind)
         self.filter_count = Gtk.Label(css_classes=["dim-label", "caption"])
         fbar.append(self.filter_count)
+        self.view_options(fbar)
         self.filter_bar = fbar
         box.append(fbar)
-        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["load-order"])
+        self.init_bulk(box)
+        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.MULTIPLE, css_classes=["load-order"])
+        self.list.connect("selected-rows-changed",self.selection)
         self.list.set_filter_func(self._row_visible)
         self.list_empty = Adw.StatusPage(icon_name="folder-download-symbolic", title=_('Sin mods instalados'),
                                          description=_('Busca un mod en la pestaña «Buscar mods» o importa un archivo que ya tengas descargado.'))
         self.list_empty.add_css_class("compact")
         self.list_stack = Gtk.Stack()
         self.list_stack.add_named(self.list, "list")
+        self.list_stack.add_named(Gtk.Label(label=_("Sin resultados. Revisa los filtros."),margin_top=18),"none")
         self.list_stack.add_named(self.list_empty, "empty")
         box.append(self.list_stack)
         self.conflicts = Adw.ExpanderRow(title=_('Conflictos'), subtitle=_('Calculando…'))
@@ -501,10 +544,14 @@ class GamePage(Adw.NavigationPage):
         self._show_game_update()
         self._show_restored()
         self._show_loader()
+        loader=self.ctx.loader()
+        if loader and loader.level=="required" and not loader.installed:
+            self.technical.set_expanded(True)
         self._fill_list()
         self._update_hero()
         self._compute_conflicts()
         self._load_endorsements()
+        self.update_pending()
 
     def _show_restored(self) -> None:
         """La copia de seguridad trajo la lista de este juego pero no sus mods: ofrecer importarla."""
@@ -570,6 +617,7 @@ class GamePage(Adw.NavigationPage):
                   m.game_domain, m.mod_id, m.version, on)
 
     def _fill_list(self, conflicts: list[Conflict] | None = None) -> None:
+        selected=set(self.selected_ids())
         self.list.remove_all()
         st = self.ctx.state
         wins: dict[str, int] = {}
@@ -578,12 +626,26 @@ class GamePage(Adw.NavigationPage):
             wins[c.winner] = wins.get(c.winner, 0) + 1
             for u in c.losers:
                 loses[u] = loses.get(u, 0) + 1
-        for i, m in enumerate(st.ordered()):
-            self.list.append(ModRow(self, m, i, st.is_enabled(m.uid), wins.get(m.uid, 0), loses.get(m.uid, 0),
-                                    self._missing.get(m.uid, [])))
+        rows=list(enumerate(st.ordered()))
+        grouped=self.grouped.get_active()
+        if grouped:
+            rows.sort(key=lambda pair:self.tag(pair[1].uid,"category").casefold())
+        for i,m in rows:
+            row=ModRow(self,m,i,st.is_enabled(m.uid),wins.get(m.uid,0),loses.get(m.uid,0),self._missing.get(m.uid,[]))
+            self.list.append(row)
+            if m.uid in selected:
+                self.list.select_row(row)
+        def header(row,before):
+            text=self.tag(row.mod.uid,"separator")
+            if grouped:
+                cat=self.tag(row.mod.uid,"category")
+                text=(cat or _("Sin categoría")) if before is None or cat!=self.tag(before.mod.uid,"category") else ""
+            row.set_header(Gtk.Label(label=text,xalign=0,css_classes=["heading"],margin_top=10,margin_bottom=4) if text else None)
+        self.list.set_header_func(header)
+        self.list.invalidate_headers()
         self.list_stack.set_visible_child_name("list" if st.mods else "empty")
         self.conflicts_box.set_visible(bool(st.mods))
-        self.filter_bar.set_visible(len(st.mods) > 1)
+        self.filter_bar.set_visible(bool(st.mods))
         self._apply_filter()
 
     def _row_visible(self, row) -> bool:
@@ -593,12 +655,16 @@ class GamePage(Adw.NavigationPage):
               "conflict": bool(row.wins or row.loses), "missing": bool(row.missing), "note": bool(m.note)}[kind]
         q = self.filter_entry.get_text().strip().lower()
         if ok and q:
-            hay = " ".join((m.name, m.author, m.note, m.file_title, m.version, m.fomod_name)).lower()
+            hay = " ".join((m.name, m.author, m.note, m.file_title, m.version, m.fomod_name, self.tag(m.uid,"category"))).lower()
             ok = all(w in hay for w in q.split())
         return ok
 
     def _apply_filter(self) -> None:
         self.list.invalidate_filter()
+        for row in self.list.get_selected_rows():
+            if not self._row_visible(row):
+                self.list.unselect_row(row)
+        self.selection()
         total = len(self.ctx.state.mods)
         shown, child = 0, self.list.get_first_child()
         while child:
@@ -606,13 +672,19 @@ class GamePage(Adw.NavigationPage):
                 shown += 1
             child = child.get_next_sibling()
         self.filter_count.set_label(_('{0} de {1}').format(shown, total) if shown != total else "")
+        if total:
+            self.list_stack.set_visible_child_name("list" if shown else "none")
 
     def _compute_conflicts(self) -> None:
+        generation=self._generation=getattr(self,"_generation",0)+1
         if not self.ctx.state.mods:
+            self._plan=None
             return
         self.conflicts.set_subtitle(_('Calculando…'))
 
         def done(plan: Plan):
+            if generation!=self._generation or any(u not in self.ctx.state.mods for c in plan.conflicts for u in [c.winner,*c.losers]):
+                return
             self._plan = plan
             self._fill_list(plan.conflicts)
             self._show_conflicts(plan)
@@ -633,7 +705,7 @@ class GamePage(Adw.NavigationPage):
 
         def changed(d, _p):
             i = d.get_selected()
-            self.ctx.state.set_override(c.target, owners[i - 1] if i > 0 else None)
+            self.edits.change(lambda:self.ctx.state.set_override(c.target, owners[i - 1] if i > 0 else None))
             GLib.idle_add(lambda: (self.changed(), False)[1])   # se repinta la lista que contiene este desplegable
         dd.connect("notify::selected", changed)
         return dd
@@ -665,6 +737,11 @@ class GamePage(Adw.NavigationPage):
                                     + (_(' (dentro de .pak)') if c.internal else "")))
             row.set_subtitle_lines(2)
             if not c.internal and not self.ctx.layout.external:
+                btn = Gtk.Button(label=_("Comparar"), valign=Gtk.Align.CENTER)
+                btn.connect("clicked", lambda b, conflict=c: run_async(tools.compare_conflict,
+                    lambda lines: self.report_dialog(conflict.target, lines),
+                    lambda e: self.win.error(conflict.target, e), self.ctx, conflict))
+                row.add_suffix(btn)
                 row.add_suffix(self._winner_picker(c))
             self.conflicts.add_row(row)
             self._conflict_rows.append(row)
@@ -678,7 +755,7 @@ class GamePage(Adw.NavigationPage):
             nxt = child.get_next_sibling()
             self.notes.remove(child)
             child = nxt
-        for n in plan.notes:
+        for n in advisor.issues(self.ctx) + plan.notes:
             b = Gtk.Box(spacing=10, css_classes=["note-box"])
             b.append(Gtk.Image.new_from_icon_name("dialog-information-symbolic"))
             b.append(Gtk.Label(label=n, xalign=0, wrap=True, selectable=True, hexpand=True))
@@ -765,7 +842,7 @@ class GamePage(Adw.NavigationPage):
         col.append(Gtk.Label(label=_tilde((f"{ld.engine}. " if ld.engine and ld.engine not in ld.detail else "")
                                     + ld.detail),
                              xalign=0, wrap=True, css_classes=["caption"]))
-        self.loader_links = Gtk.Box(spacing=6)
+        self.loader_links = Adw.WrapBox(child_spacing=6,line_spacing=4)
         col.append(self.loader_links)
         b.append(col)
         if ld.install_key and not ld.installed and ld.level != "none":
@@ -884,6 +961,11 @@ class GamePage(Adw.NavigationPage):
         run_async(work, done, fail)
 
     def play(self) -> None:
+        if not self.ctx.layout.external and self.game.source=="steam":
+            def launch(res):
+                Gtk.UriLauncher.new(f"steam://rungameid/{self.game.source_id}").launch(self.win,None,None)
+            run_async(manager.backup_saves,launch,lambda exc:self.win.error(_("Partidas"),exc),self.ctx,_("antes de jugar con mods"))
+            return
         if self.game.source == "steam" and manager.deck_launches_me3():
             # A través de Steam: Steam Input configura el mando y Gaming Deck arranca ME3 con su perfil.
             if not manager.me3_command(self.ctx):
@@ -940,11 +1022,20 @@ class GamePage(Adw.NavigationPage):
 
     # ---------- acciones sobre mods ----------
     def move(self, uid: str, index: int) -> None:
-        self.ctx.state.move(uid, index)
+        locked={u for u in self.ctx.state.mods if self.tag(u,"locked")}
+        if uid in locked or self.grouped.get_active():
+            self.win.toast(_("Desbloquea el mod y desactiva la agrupación para moverlo."))
+            return
+        order=self.ctx.state.profile.order
+        if abs(index-order.index(uid))==1 and order[index] in locked:
+            step=index-order.index(uid)
+            while 0<=index<len(order) and order[index] in locked:
+                index+=step
+        self.edits.change(lambda:edits.move(self.ctx.state,uid,index,locked))
         self.changed()
 
     def set_enabled(self, uid: str, on: bool) -> None:
-        self.ctx.state.set_enabled(uid, on)
+        self.edits.change(lambda:self.ctx.state.set_enabled(uid, on))
         self.changed()
 
     def edit_note(self, m: ModRecord) -> None:
@@ -969,7 +1060,7 @@ class GamePage(Adw.NavigationPage):
 
     def remove_mod(self, m: ModRecord) -> None:
         d = Adw.AlertDialog(heading=_('¿Desinstalar «{0}»?').format(m.name),
-                            body=_('Se borra de Crisol (los archivos extraídos y la descarga). Si estaba aplicado, sus archivos se quitan del juego al pulsar «Aplicar».'))
+                            body=_('Se guardará una copia en Versiones antes de quitar el mod y su descarga. Pulsa Aplicar para actualizar el juego.'))
         d.add_response("cancel", _('Cancelar'))
         d.add_response("remove", _('Desinstalar'))
         d.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -982,12 +1073,22 @@ class GamePage(Adw.NavigationPage):
                     except Exception as e:  # noqa: BLE001
                         self.win.error(_('Juego abierto'), e)
                         return
-                self.ctx.state.remove(m.uid)
-                if m.archive and Path(m.archive).is_file():
-                    Path(m.archive).unlink(missing_ok=True)
-                self.changed()
-                if self.ctx.is_applied():
-                    self.win.toast(_('Pulsa «Aplicar mods» para quitar sus archivos del juego.'))
+                task = self.win.taskbar.add(_("Papelera"))
+                def remove():
+                    with manager.deployment_lock(self.ctx):
+                        vault.capture(self.ctx.state, _("Papelera"), None if m.overlays else m.uid)
+                        self.ctx.state.remove(m.uid)
+                        self.ctx.state.save()
+                        if m.archive and Path(m.archive).is_file():
+                            Path(m.archive).unlink(missing_ok=True)
+                def done(result):
+                    task.done()
+                    self.changed()
+                    self.win.toast(_("Mod guardado en Versiones"))
+                def fail(e):
+                    task.done()
+                    self.win.error(_("Papelera"), e)
+                run_async(remove, done, fail)
         d.connect("response", resp)
         d.present(self.win)
 
@@ -1022,20 +1123,30 @@ class GamePage(Adw.NavigationPage):
         task = self.win.taskbar.add(_('Buscando los archivos nuevos'))
 
         def work():
-            items = []
+            items, warnings = [], []
+            installed = {m.mod_id for m in self.ctx.state.enabled_ordered() if m.provider == "nexus"}
             for m in mods:
                 f = manager.update_target(self.ctl.nexus, m)
                 if f:
+                    full = self.ctl.nexus.mod(m.game_domain, m.mod_id)
+                    for r in full.requirements:
+                        if r.get("external") or r.get("foreign") or r.get("notes") or r.get("mod_id") not in installed:
+                            warnings.append("⚠ " + m.name + " → " + r.get("name", "") + " " + r.get("notes", ""))
                     items.append(CollectionMod(m.mod_id, f.file_id, m.name, f.name, f.version, f.size, False))
-            return items
+            return items, warnings
 
-        def done(items):
+        def done(result):
+            items, warnings = result
             task.done()
             if not items:
                 self.win.toast(_('No se ha encontrado un archivo nuevo en Nexus Mods'))
                 return
-            self.win.install_collection(self.game, self.ctx.state.nexus_domain,
-                                        "actualizaciones" if len(items) > 1 else items[0].name, items)
+            lines = [i.name + " → " + i.version for i in items] + warnings + advisor.issues(self.ctx)
+            lines += ["⚠ " + r.get("name", "") for reqs in manager.missing_requirements(self.ctx).values() for r in reqs]
+            lines += ["⚠ " + c.target for c in self.ctx.plan().conflicts[:20]]
+            tools.confirm(self.win, _("Revisar actualizaciones"), "\n".join(lines),
+                          lambda: self.win.install_collection(self.game, self.ctx.state.nexus_domain,
+                                                              _("Actualizaciones"), items))
 
         def fail(e):
             task.done()
@@ -1096,7 +1207,43 @@ class GamePage(Adw.NavigationPage):
         run_async(manager.check_updates, done, fail, self.ctx, self.ctl.nexus)
 
     # ---------- aplicar / restaurar ----------
-    def apply(self) -> None:
+    def report_dialog(self, title, lines, confirm=False):
+        dialog = Adw.AlertDialog(heading=title)
+        scroll = Gtk.ScrolledWindow(min_content_height=290, min_content_width=320)
+        view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        view.get_buffer().set_text("\n".join(lines))
+        scroll.set_child(view)
+        dialog.set_extra_child(scroll)
+        dialog.add_response("close", _("Cancelar") if confirm else _("Cerrar"))
+        if confirm:
+            dialog.add_response("apply", _("Aplicar mods"))
+            dialog.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
+            dialog.connect("response", lambda _d, r: r == "apply" and self._apply_confirmed())
+        dialog.present(self.win)
+
+    def history(self):
+        title = _("Historial")
+        run_async(self.ctx.deployer.journal.read, lambda text: self.report_dialog(title, [text]),
+                  lambda e: self.win.error(title, e))
+
+    def apply(self):
+        self.review(False)
+
+    def review(self, deep, preview_only=False):
+        title = _("Diagnóstico") if deep else _("Vista previa")
+        task = self.win.taskbar.add(title)
+
+        def done(result):
+            task.done()
+            lines, errors = result
+            self.report_dialog(title, ["⚠ " + e for e in errors] + lines, not deep and not preview_only and not errors)
+
+        def fail(exc):
+            task.done()
+            self.win.error(title, exc)
+        run_async(manager.review, done, fail, self.ctx, deep)
+
+    def _apply_confirmed(self) -> None:
         task = self.win.taskbar.add(_('Aplicando mods a {0}').format(self.game.name))
 
         def done(r):
@@ -1267,7 +1414,7 @@ class ModCard(Gtk.Box):
 class ModRow(Gtk.ListBoxRow):
     def __init__(self, page: GamePage, m: ModRecord, index: int, enabled: bool, wins: int, loses: int,
                  missing: list[dict]):
-        super().__init__(activatable=False)
+        super().__init__(activatable=True)
         self.page, self.mod, self.index = page, m, index
         self.enabled, self.wins, self.loses, self.missing = enabled, wins, loses, missing
         if not enabled:
@@ -1277,6 +1424,10 @@ class ModRow(Gtk.ListBoxRow):
         handle.add_css_class("drag-handle")
         handle.set_tooltip_text(_('Arrastra para cambiar el orden'))
         handle.set_cursor(Gdk.Cursor.new_from_name("grab"))
+        locked=page.tag(m.uid,"locked")
+        if locked:
+            handle.set_from_icon_name("changes-prevent-symbolic")
+            handle.set_tooltip_text(_("Orden bloqueado"))
         box.append(handle)
         box.append(Gtk.Label(label=str(index + 1), css_classes=["order-pos"], xalign=1))
         thumb = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, width_request=64, height_request=40)
@@ -1289,10 +1440,15 @@ class ModRow(Gtk.ListBoxRow):
             ph = placeholder("package-x-generic-symbolic", 20)
             ph.set_hexpand(True)
             tf.append(ph)
-        box.append(tf)
+        compact=page.ctl.cfg.compact
+        if not compact:
+            box.append(tf)
+        else:
+            box.set_margin_top(2)
+            box.set_margin_bottom(2)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True, valign=Gtk.Align.CENTER)
-        col.append(Gtk.Label(label=m.name, xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["heading"]))
-        meta = Gtk.Box(spacing=6)
+        col.append(Gtk.Label(label=m.name, tooltip_text=m.name, xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["heading"]))
+        meta = Adw.WrapBox(child_spacing=6,line_spacing=4)
         sub = " · ".join(x for x in (f"v{m.version}" if m.version else "", m.author,
                                      "Nexus" if m.provider == "nexus" else "Importado a mano",
                                      _("{0} archivos").format(len(m.files) + len(m.natives)),
@@ -1302,10 +1458,10 @@ class ModRow(Gtk.ListBoxRow):
         if m.update_available:
             meta.append(Gtk.Label(label=_('Actualización: v{0}').format(m.latest_version), css_classes=["chip", "accent"]))
         if wins and enabled:
-            meta.append(Gtk.Label(label=_('Gana {0}').format(wins), css_classes=["chip", "success"],
+            meta.append(Gtk.Label(label=_('Sobrescribe {0}').format(wins), css_classes=["chip", "success"],
                                   tooltip_text=_('Archivos en los que este mod pisa a otro')))
         if loses and enabled:
-            meta.append(Gtk.Label(label=_('Pierde {0}').format(loses), css_classes=["chip", "warning"],
+            meta.append(Gtk.Label(label=_('Sobrescrito en {0}').format(loses), css_classes=["chip", "warning"],
                                   tooltip_text=_('Archivos en los que otro mod (más abajo) pisa a este')))
         if missing:
             names = ", ".join(r.get("name") or str(r.get("mod_id")) for r in missing)
@@ -1319,8 +1475,16 @@ class ModRow(Gtk.ListBoxRow):
         if m.verified == "md5":
             meta.append(Gtk.Image(icon_name="emblem-ok-symbolic", tooltip_text=_('Descarga verificada con md5'),
                                   css_classes=["dim-label"]))
+        category=page.tag(m.uid,"category")
+        if category:
+            meta.append(Gtk.Label(label=category,ellipsize=Pango.EllipsizeMode.END,max_width_chars=14,css_classes=["chip"]))
+        if compact:
+            col.set_orientation(Gtk.Orientation.HORIZONTAL)
+            col.get_first_child().set_hexpand(True)
+            meta.get_first_child().set_label(f"{m.version} · {human_size(m.staged_size)}")
+            meta.get_first_child().set_width_chars(17)
         col.append(meta)
-        if m.note:
+        if m.note and not compact:
             nb = Gtk.Box(spacing=6, css_classes=["dim-label"])
             nb.append(Gtk.Image.new_from_icon_name("document-edit-symbolic"))
             nb.append(Gtk.Label(label=m.note, xalign=0, wrap=True, css_classes=["caption"], hexpand=True))
@@ -1332,6 +1496,9 @@ class ModRow(Gtk.ListBoxRow):
         menu = Gio.Menu()
         if m.update_available:
             menu.append(_('Actualizar a v{0}').format(m.latest_version), "row.update")
+        menu.append(_("Desbloquear") if locked else _("Bloquear posición"),"row.lock")
+        menu.append(_("Categoría"),"row.category")
+        menu.append(_("Separador"),"row.separator")
         menu.append(_('Subir'), "row.up")
         menu.append(_('Bajar'), "row.down")
         menu.append(_('Al principio'), "row.top")
@@ -1348,11 +1515,17 @@ class ModRow(Gtk.ListBoxRow):
                         else _('Recomendar en Nexus Mods (endorse)'), "row.endorse")
         menu.append(_('Editar nota…') if m.note else _('Añadir nota…'), "row.note")
         menu.append(_('Desinstalar'), "row.remove")
-        box.append(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, valign=Gtk.Align.CENTER,
-                                  css_classes=["flat"]))
+        more=Gtk.MenuButton(icon_name="view-more-symbolic",menu_model=menu,valign=Gtk.Align.CENTER,css_classes=["flat"])
+        box.append(more)
+        click=Gtk.GestureClick(button=3)
+        click.connect("pressed",lambda *a:more.popup())
+        self.add_controller(click)
         n = len(page.ctx.state.mods)
         group = Gio.SimpleActionGroup()
         acts = {
+            "lock":lambda:page.annotate([m.uid],"locked",not locked),
+            "category":lambda:page.categorize(m.uid),
+            "separator":lambda:page.categorize(m.uid,True),
             "update": lambda: page.update_mod(m),
             "up": lambda: page.move(m.uid, index - 1),
             "down": lambda: page.move(m.uid, index + 1),
@@ -1382,7 +1555,8 @@ class ModRow(Gtk.ListBoxRow):
         src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
         src.connect("prepare", lambda *_u: Gdk.ContentProvider.new_for_value(m.uid))
         src.connect("drag-begin", self._drag_begin)
-        self.add_controller(src)
+        if not locked and not page.grouped.get_active():
+            handle.add_controller(src)
         tgt = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
         tgt.connect("motion", self._motion)
         tgt.connect("leave", lambda *_u: self._mark(None))
@@ -1449,7 +1623,8 @@ class GameSettingsDialog(Adw.PreferencesDialog):
         if page.ctx.layout.external:
             pg.add(self._me3_group())
         self.add(pg)
-        self.add(self._saves_page())
+        self.save_page=self._saves_page()
+        self.add(self.save_page)
 
     def _saves_page(self) -> Adw.PreferencesPage:
         from .. import saves
